@@ -44,23 +44,7 @@ local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local Workspace = game:GetService("Workspace")
 
-
 local LocalPlayer = Players.LocalPlayer
-
--- Tunggu sampai LocalPlayer tersedia
-while not LocalPlayer do
-    task.wait(0.1)
-    LocalPlayer = Players.LocalPlayer
-end
-
--- Random seed berbeda berdasarkan akun dan waktu eksekusi
-local serverRandomSeed = (
-    os.time()
-    + LocalPlayer.UserId * 31
-    + math.floor(os.clock() * 1000)
-) % 2147483647
-
-local serverRandom = Random.new(serverRandomSeed)
 
 -- Anti-idle supaya gak kena kick AFK
 task.spawn(function()
@@ -5169,200 +5153,97 @@ end
 -- Sistem normal hop memakai RefreshServerBrowser/ServerBrowserTeleport.
 -- Public Server API dipakai oleh auto-rejoin saat koneksi/teleport bermasalah.
 --==================================================
-
 local SERVER_HISTORY_FILE = "underap_server_history.json"
-
--- Server yang baru dikunjungi diblokir selama 10 menit
-local SERVER_HISTORY_COOLDOWN_SECONDS = 10 * 60
-
 local SERVER_HISTORY_FILE_AVAILABLE =
-    type(readfile) == "function"
-    and type(writefile) == "function"
+	type(readfile) == "function"
+	and type(writefile) == "function"
 
 if not SERVER_HISTORY_FILE_AVAILABLE then
-    warn("[SERVER HISTORY] File API tidak lengkap; riwayat hanya berlaku di sesi executor ini.")
-end
-
-local function countServerHistory(history)
-    local count = 0
-    for _ in pairs(history or {}) do
-        count += 1
-    end
-    return count
+	warn("[SERVER HISTORY] File API tidak lengkap; riwayat hanya bertahan selama global environment executor masih hidup.")
 end
 
 local function loadServerHistory()
-    local history = {}
-    local now = os.time()
+	local history = {}
+	local seen = {}
 
-    local function addEntry(key, entry)
-        local jobId
-        local visitedAt
+	local function addEntry(entry)
+		local jobId = entry
+		if type(entry) == "table" then
+			jobId = entry.jobId or entry.JobId
+		end
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(history, jobId)
+		end
+	end
 
-        if type(entry) == "table" then
-            jobId = entry.jobId
-                or entry.JobId
-                or (type(key) == "string" and key or nil)
+	if type(readfile) == "function" then
+		local shouldRead = true
+		if type(isfile) == "function" then
+			local checkOk, exists = pcall(isfile, SERVER_HISTORY_FILE)
+			shouldRead = checkOk and exists == true
+		end
 
-            visitedAt = tonumber(
-                entry.visitedAt
-                or entry.timestamp
-                or entry.Timestamp
-            )
-
-        elseif type(key) == "string" and type(entry) == "number" then
-            -- Format baru: [JobId] = timestamp
-            jobId = key
-            visitedAt = tonumber(entry)
-
-        elseif type(entry) == "string" then
-            -- Kompatibilitas dengan format history lama
-            jobId = entry
-            visitedAt = now
-        end
-
-        if type(jobId) == "string" and jobId ~= "" then
-            visitedAt = visitedAt or now
-
-            local age = now - visitedAt
-
-            -- Hanya simpan server yang belum melewati cooldown
-            if age >= 0 and age < SERVER_HISTORY_COOLDOWN_SECONDS then
-                local previous = history[jobId] or 0
-
-                if visitedAt > previous then
-                    history[jobId] = visitedAt
-                end
-            end
-        end
-    end
-
-    -- Baca history dari file
-    if type(readfile) == "function" then
-        local shouldRead = true
-
-        if type(isfile) == "function" then
-            local checkOk, exists = pcall(isfile, SERVER_HISTORY_FILE)
-            shouldRead = checkOk and exists == true
-        end
-
-        if shouldRead then
-            local ok, saved = pcall(function()
-                return HttpService:JSONDecode(
-                    readfile(SERVER_HISTORY_FILE)
-                )
-            end)
-
-            if ok and type(saved) == "table" then
-                for key, entry in pairs(saved) do
-                    addEntry(key, entry)
-                end
-            end
-        end
-    end
-
-    -- Gabungkan dengan memory executor
-    local memoryHistory = globalEnvironment.__UNDERAP_SERVER_HISTORY
-
-    if type(memoryHistory) == "table" then
-        for key, entry in pairs(memoryHistory) do
-            addEntry(key, entry)
-        end
-    end
-
-    globalEnvironment.__UNDERAP_SERVER_HISTORY = history
-
-    return history
+		if shouldRead then
+			local ok, saved = pcall(function()
+				return HttpService:JSONDecode(readfile(SERVER_HISTORY_FILE))
+			end)
+			if ok and type(saved) == "table" then
+				for _, entry in ipairs(saved) do
+					addEntry(entry)
+				end
+			end
+		end
+	end
+	local memoryHistory = globalEnvironment.__UNDERAP_SERVER_HISTORY
+	if type(memoryHistory) == "table" then
+		for _, entry in ipairs(memoryHistory) do
+			addEntry(entry)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = history
+	return history
 end
-
 local function saveServerHistory(history)
-    local normalized = {}
-    local now = os.time()
-
-    for jobId, visitedAt in pairs(history or {}) do
-        visitedAt = tonumber(visitedAt)
-
-        if type(jobId) == "string" and jobId ~= "" and visitedAt then
-            local age = now - visitedAt
-
-            if age >= 0 and age < SERVER_HISTORY_COOLDOWN_SECONDS then
-                normalized[jobId] = visitedAt
-            end
-        end
-    end
-
-    globalEnvironment.__UNDERAP_SERVER_HISTORY = normalized
-
-    if type(writefile) == "function" then
-        pcall(function()
-            writefile(
-                SERVER_HISTORY_FILE,
-                HttpService:JSONEncode(normalized)
-            )
-        end)
-    end
+	local normalized = {}
+	local seen = {}
+	for _, jobId in ipairs(history or {}) do
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(normalized, jobId)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = normalized
+	if type(writefile) == "function" then
+		pcall(function()
+			writefile(SERVER_HISTORY_FILE, HttpService:JSONEncode(normalized))
+		end)
+	end
 end
 
--- Tandai server yang sedang digunakan.
 local function rememberVisitedServer(history, jobId)
-    if type(jobId) ~= "string" or jobId == "" then
-        return history
-    end
-
-    -- Ambil data terbaru agar tidak menimpa riwayat akun lain
-    local latest = loadServerHistory()
-    latest[jobId] = os.time()
-
-    saveServerHistory(latest)
-
-    history = type(history) == "table" and history or {}
-
-    for key in pairs(history) do
-        history[key] = nil
-    end
-
-    for key, timestamp in pairs(latest) do
-        history[key] = timestamp
-    end
-
-    return history
+	if type(jobId) ~= "string" or jobId == "" then
+		return history
+	end
+	for _, savedJobId in ipairs(history) do
+		if savedJobId == jobId then
+			return history
+		end
+	end
+	table.insert(history, jobId)
+	saveServerHistory(history)
+	return history
 end
 
--- Reserve server secara bersamaan dengan memperhatikan history terbaru.
-local function tryReserveServer(jobId)
-    if type(jobId) ~= "string" or jobId == "" then
-        return false
-    end
-
-    -- Jeda kecil agar akun lain sempat memperbarui file bersama
-    task.wait(serverRandom:NextNumber(0.08, 0.30))
-
-    local latest = loadServerHistory()
-
-    -- Sudah dipakai atau di-reserve akun lain
-    if latest[jobId] then
-        return false
-    end
-
-    latest[jobId] = os.time()
-    saveServerHistory(latest)
-
-    return true
-end
-
--- Tandai server awal
+-- Server saat ini selalu masuk riwayat. Target berikutnya juga dicatat sebelum
+-- dicoba agar tidak dipilih berulang kali dalam satu siklus pencarian.
 local initialServerHistory = loadServerHistory()
-
 rememberVisitedServer(initialServerHistory, game.JobId)
-
 print(
     "[SERVER HISTORY] JobId saat ini:",
     game.JobId,
-    "| server dalam cooldown:",
-    countServerHistory(initialServerHistory),
-    "| cooldown:",
-    SERVER_HISTORY_COOLDOWN_SECONDS,
-    "detik"
+    "| server unik tersimpan:",
+    #initialServerHistory
 )
 
 local function fetchPublicServerPage(placeId, cursor)
@@ -5425,7 +5306,7 @@ end
 
 local function takeQueuedPublicServer(search, visited, currentJobId)
 	while #search.Queue > 0 do
-		local index = serverRandom:NextInteger(1, #search.Queue)
+		local index = math.random(1, #search.Queue)
 		local candidate = table.remove(search.Queue, index)
 		search.Queued[candidate.JobId] = nil
 		if
@@ -5455,127 +5336,81 @@ local function restartExhaustedPublicServerSearch(search, currentJobId)
 	return nil, "belum ada server lain; mencari lagi tanpa reset history", false
 end
 
-
 local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
-    local history = loadServerHistory()
-    local visited = {}
+	local history = loadServerHistory()
+	local visited = {}
+	for _, jobId in ipairs(history) do
+		visited[jobId] = true
+	end
+	visited[currentJobId] = true
 
-    for jobId in pairs(history) do
-        visited[jobId] = true
-    end
+	local queued = takeQueuedPublicServer(search, visited, currentJobId)
+	if queued then
+		rememberVisitedServer(history, queued.JobId)
+		return queued, "server baru", false
+	end
+	if search.EndReached then
+		-- Mulai ulang pembacaan halaman, tetapi pertahankan semua JobId yang pernah dicoba.
+		return restartExhaustedPublicServerSearch(search, currentJobId)
+	end
 
-    visited[currentJobId] = true
+	for _ = 1, SERVER_API_MAX_PAGES_PER_SEARCH do
+		local cursorKey = search.Cursor or "__FIRST_PAGE__"
+		if search.SeenCursors[cursorKey] then
+			resetPublicServerSearchPass(search)
+			return nil, "cursor server berulang; pencarian diulang dari awal", false
+		end
 
-    -- Ambil kandidat random dan reserve sebelum teleport
-    local function takeAndReserveQueued()
-        while true do
-            local candidate = takeQueuedPublicServer(
-                search,
-                visited,
-                currentJobId
-            )
+		local page, fetchError = fetchPublicServerPage(placeId, search.Cursor)
+		if not page then
+			return nil, fetchError, false
+		end
+		search.SeenCursors[cursorKey] = true
+		search.PageStarted = true
 
-            if not candidate then
-                return nil
-            end
+		for _, server in ipairs(page.data) do
+			local jobId = server.id
+			local playing = tonumber(server.playing) or 0
+			local maxPlayers = tonumber(server.maxPlayers) or math.huge
+			if type(jobId) == "string" and jobId ~= "" and playing < maxPlayers then
+				if jobId ~= currentJobId then
+					search.FoundOtherServer = true
+					if
+						not visited[jobId]
+						and not search.Attempted[jobId]
+						and not search.Queued[jobId]
+					then
+						search.Queued[jobId] = true
+						table.insert(search.Queue, {
+							JobId = jobId,
+							PlaceId = placeId,
+						})
+					end
+				end
+			end
+		end
 
-            if tryReserveServer(candidate.JobId) then
-                return candidate
-            end
+		local nextCursor = page.nextPageCursor
+		if type(nextCursor) ~= "string" or nextCursor == "" then
+			nextCursor = nil
+		end
+		search.Cursor = nextCursor
+		search.EndReached = nextCursor == nil
 
-            -- Sudah diambil akun lain, jangan dicoba lagi
-            visited[candidate.JobId] = true
+		queued = takeQueuedPublicServer(search, visited, currentJobId)
+		if queued then
+			rememberVisitedServer(history, queued.JobId)
+			return queued, "server baru", false
+		end
 
-            print(
-                "[SERVER HOP] Server sudah di-reserve akun lain:",
-                candidate.JobId
-            )
-        end
-    end
+		if search.EndReached then
+			-- Tidak ada kandidat baru pada pass ini. Jangan pernah hapus history:
+			-- tunggu server baru muncul dan temukan saat refresh halaman berikutnya.
+			return restartExhaustedPublicServerSearch(search, currentJobId)
+		end
+	end
 
-    local queued = takeAndReserveQueued()
-
-    if queued then
-        return queued, "server baru", false
-    end
-
-    if search.EndReached then
-        return restartExhaustedPublicServerSearch(
-            search,
-            currentJobId
-        )
-    end
-
-    for _ = 1, SERVER_API_MAX_PAGES_PER_SEARCH do
-        local cursorKey = search.Cursor or "__FIRST_PAGE__"
-
-        if search.SeenCursors[cursorKey] then
-            resetPublicServerSearchPass(search)
-            return nil, "cursor server berulang; pencarian diulang dari awal", false
-        end
-
-        local page, fetchError = fetchPublicServerPage(
-            placeId,
-            search.Cursor
-        )
-
-        if not page then
-            return nil, fetchError, false
-        end
-
-        search.SeenCursors[cursorKey] = true
-        search.PageStarted = true
-
-        for _, server in ipairs(page.data) do
-            local jobId = server.id
-            local playing = tonumber(server.playing) or 0
-            local maxPlayers = tonumber(server.maxPlayers) or math.huge
-
-            if type(jobId) == "string"
-                and jobId ~= ""
-                and playing < maxPlayers
-                and jobId ~= currentJobId then
-
-                search.FoundOtherServer = true
-
-                if not visited[jobId]
-                    and not search.Attempted[jobId]
-                    and not search.Queued[jobId] then
-
-                    search.Queued[jobId] = true
-
-                    table.insert(search.Queue, {
-                        JobId = jobId,
-                        PlaceId = placeId,
-                    })
-                end
-            end
-        end
-
-        local nextCursor = page.nextPageCursor
-
-        if type(nextCursor) ~= "string" or nextCursor == "" then
-            nextCursor = nil
-        end
-
-        search.Cursor = nextCursor
-        search.EndReached = nextCursor == nil
-
-        queued = takeAndReserveQueued()
-
-        if queued then
-            return queued, "server baru", false
-        end
-
-        if search.EndReached then
-            return restartExhaustedPublicServerSearch(
-                search,
-                currentJobId
-            )
-        end
-    end
-
-    return nil, "melanjutkan halaman server berikutnya", false
+	return nil, "melanjutkan halaman server berikutnya", false
 end
 
 local function TeleportNewPlaza(regionFilter)
@@ -5654,8 +5489,8 @@ local function TeleportNewPlaza(regionFilter)
                 local history = loadServerHistory()
                 rememberVisitedServer(history, game.JobId)
                 local visited = { [game.JobId] = true }
-                for jobId in pairs(history) do
-                     visited[jobId] = true
+                for _, jobId in ipairs(history) do
+                    visited[jobId] = true
                 end
 
                 for _, buffer in pairs(serverBuffers) do
@@ -5696,39 +5531,11 @@ local function TeleportNewPlaza(regionFilter)
                         return false
                     end
 
-                    local index = serverRandom:NextInteger(1, #jobsId)
-local candidate = table.remove(jobsId, index)
-
-triedCandidate = true
-
-if tryReserveServer(candidate.jobId) then
-    print(
-        "[SERVER HOP] Mencoba server random:",
-        candidate.jobId
-    )
-
-    task.wait(TELEPORT_DELAY_SECONDS)
-
-    setNormalHopPending(candidate)
-
-    local teleportCallOk, result = pcall(function()
-        return ServerBrowserTeleport:InvokeServer(
-            candidate.jobId,
-            candidate.placeId
-        )
-    end)
-
-    if teleportCallOk and result == true then
-        return true
-    end
-
-    clearNormalHopPending()
-else
-    print(
-        "[SERVER HOP] Server sudah diambil akun lain, skip:",
-        candidate.jobId
-    )
-end
+                    local index = math.random(1, #jobsId)
+                    local candidate = table.remove(jobsId, index)
+                    triedCandidate = true
+                    rememberVisitedServer(history, candidate.jobId)
+                    print("[SERVER HOP] Mencoba JobId baru:", candidate.jobId)
                     task.wait(TELEPORT_DELAY_SECONDS)
                     setNormalHopPending(candidate)
                     local teleportCallOk, result = pcall(function()
