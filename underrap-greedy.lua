@@ -522,8 +522,8 @@ local BOOSTED_ITEMS = {
     ["Ranked Season 21 Champion"] = true,
     ["Crownslayer"] = true,
     ["Royal Relic Crown"] = true,
+	["NO BATIDÃO"] = true,
     ["Dragon's Omen"] = true,
-    [""] = true,
     [""] = true,
     [""] = true,
     [""] = true,
@@ -5154,282 +5154,102 @@ end
 -- Public Server API dipakai oleh auto-rejoin saat koneksi/teleport bermasalah.
 --==================================================
 local SERVER_HISTORY_FILE = "underap_server_history.json"
-local SERVER_HISTORY_TTL_SECONDS = 25 * 60
-local SHARED_SERVER_POOL_BASE = string.gsub(RELAY_ENDPOINT, "/notify$", "")
-local SHARED_SERVER_POOL_MAX_CANDIDATES = 500
-
--- Request helper untuk shared server history di Worker yang sama dengan webhook relay.
-local function requestSharedServerPool(path, payload)
-    local accessKey = RELAY_ACCESS_KEY or globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY
-    if not isValidRelayAccessKey(accessKey) then
-        return nil, "Access Key belum tersedia", false
-    end
-    if not REQUEST then
-        return nil, "executor tidak menyediakan request/http_request", false
-    end
-
-    local requestOk, response = pcall(function()
-        return safeRequest({
-            Url = SHARED_SERVER_POOL_BASE .. path,
-            Method = "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Authorization"] = "Bearer " .. accessKey,
-            },
-            Body = HttpService:JSONEncode(payload),
-        }, 1)
-    end)
-    if not requestOk or type(response) ~= "table" then
-        return nil, "request shared history gagal: " .. tostring(response), false
-    end
-
-    local status = tonumber(response.StatusCode or response.StatusCodeValue or response.Status)
-    local responseBody = getResponseBody(response)
-    local decoded
-    if type(responseBody) == "string" and responseBody ~= "" then
-        local decodeOk, result = pcall(function()
-            return HttpService:JSONDecode(responseBody)
-        end)
-        if decodeOk and type(result) == "table" then
-            decoded = result
-        end
-    end
-
-    if (status and status >= 400) or response.Success == false
-        or not decoded or decoded.ok ~= true then
-        local detail = type(decoded) == "table" and decoded.error or responseBody
-        return nil, "shared history HTTP " .. tostring(status or "unknown") .. ": " .. tostring(detail), false
-    end
-
-    return decoded, nil, true
-end
-
-local function markSharedServerVisited(placeId, jobId)
-    if type(jobId) ~= "string" or jobId == "" then
-        return false, "JobId kosong"
-    end
-    local result, err, ok = requestSharedServerPool("/servers/visit", {
-        placeId = tostring(placeId),
-        jobId = jobId,
-    })
-    if not ok then return false, err end
-    if result.visited == true then return true end
-    return false, "Worker tidak mengonfirmasi server saat ini"
-end
-
-local function selectSharedServerFromCandidates(candidates, currentPlaceId, currentJobId)
-    if type(candidates) ~= "table" or #candidates == 0 then
-        return nil, "tidak ada kandidat", true
-    end
-
-    local normalized = {}
-    local originalByKey = {}
-    local seen = {}
-    for _, candidate in ipairs(candidates) do
-        if type(candidate) == "table" then
-            local jobId = candidate.JobId or candidate.jobId
-            local placeId = candidate.PlaceId or candidate.placeId or currentPlaceId
-            if type(jobId) == "string" and jobId ~= ""
-                and placeId ~= nil and tostring(placeId):match("^%d+$") then
-                local key = tostring(placeId) .. ":" .. jobId
-                if not seen[key] then
-                    seen[key] = true
-                    table.insert(normalized, {
-                        placeId = tostring(placeId),
-                        jobId = jobId,
-                    })
-                    originalByKey[key] = {
-                        JobId = jobId,
-                        PlaceId = tonumber(placeId) or placeId,
-                    }
-                end
-            end
-        end
-    end
-
-    if #normalized == 0 then
-        return nil, "kandidat tidak valid", true
-    end
-    if #normalized > SHARED_SERVER_POOL_MAX_CANDIDATES then
-        for i = #normalized, 2, -1 do
-            local j = math.random(1, i)
-            normalized[i], normalized[j] = normalized[j], normalized[i]
-        end
-        while #normalized > SHARED_SERVER_POOL_MAX_CANDIDATES do
-            local removed = table.remove(normalized)
-            originalByKey[removed.placeId .. ":" .. removed.jobId] = nil
-        end
-    end
-
-    local result, err, requestOk = requestSharedServerPool("/servers/select", {
-        currentPlaceId = tostring(currentPlaceId),
-        currentJobId = tostring(currentJobId),
-        candidates = normalized,
-    })
-    if not requestOk then
-        return nil, err, false
-    end
-
-    local selected = result.selected
-    if type(selected) ~= "table" then
-        return nil, "semua kandidat masuk cooldown shared 25 menit", true
-    end
-
-    local key = tostring(selected.placeId) .. ":" .. tostring(selected.jobId)
-    local original = originalByKey[key]
-    if original then return original, nil, true end
-    return {
-        JobId = tostring(selected.jobId),
-        PlaceId = tonumber(selected.placeId) or selected.placeId,
-    }, nil, true
-end
-
-local function releaseSharedServerReservation(target)
-    if type(target) ~= "table" then return false end
-    local jobId = target.JobId or target.jobId
-    local placeId = target.PlaceId or target.placeId
-    if type(jobId) ~= "string" or jobId == "" or placeId == nil then
-        return false
-    end
-    local result = requestSharedServerPool("/servers/release", {
-        placeId = tostring(placeId),
-        jobId = jobId,
-    })
-    return result ~= nil
-end
-
 local SERVER_HISTORY_FILE_AVAILABLE =
-    type(readfile) == "function"
-    and type(writefile) == "function"
+	type(readfile) == "function"
+	and type(writefile) == "function"
 
 if not SERVER_HISTORY_FILE_AVAILABLE then
-    warn("[SERVER HISTORY] File API tidak lengkap; riwayat lokal hanya bertahan selama global environment executor masih hidup.")
+	warn("[SERVER HISTORY] File API tidak lengkap; riwayat hanya bertahan selama global environment executor masih hidup.")
 end
 
 local function loadServerHistory()
-    local history = {}
-    local seen = {}
-    local now = os.time()
-    local times = {}
-    local memoryTimes = globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES
+	local history = {}
+	local seen = {}
 
-    local function addEntry(entry, fallbackTime)
-        local jobId = entry
-        local visitedAt = nil
-        if type(entry) == "table" then
-            jobId = entry.jobId or entry.JobId
-            visitedAt = tonumber(entry.visitedAt or entry.timestamp or entry.time)
-        elseif type(jobId) == "string" and type(memoryTimes) == "table" then
-            visitedAt = tonumber(memoryTimes[jobId])
-        end
-        if type(jobId) ~= "string" or jobId == "" or seen[jobId] then
-            return
-        end
-        -- Format lama hanya menyimpan JobId. Anggap baru saat migrasi pertama.
-        visitedAt = visitedAt or fallbackTime or now
-        if visitedAt > now then visitedAt = now end
-        if now - visitedAt < SERVER_HISTORY_TTL_SECONDS then
-            seen[jobId] = true
-            times[jobId] = visitedAt
-            table.insert(history, jobId)
-        end
-    end
+	local function addEntry(entry)
+		local jobId = entry
+		if type(entry) == "table" then
+			jobId = entry.jobId or entry.JobId
+		end
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(history, jobId)
+		end
+	end
 
-    if type(readfile) == "function" then
-        local shouldRead = true
-        if type(isfile) == "function" then
-            local checkOk, exists = pcall(isfile, SERVER_HISTORY_FILE)
-            shouldRead = checkOk and exists == true
-        end
-        if shouldRead then
-            local ok, saved = pcall(function()
-                return HttpService:JSONDecode(readfile(SERVER_HISTORY_FILE))
-            end)
-            if ok and type(saved) == "table" then
-                local entries = type(saved.entries) == "table" and saved.entries or saved
-                for _, entry in ipairs(entries) do
-                    addEntry(entry)
-                end
-            end
-        end
-    end
+	if type(readfile) == "function" then
+		local shouldRead = true
+		if type(isfile) == "function" then
+			local checkOk, exists = pcall(isfile, SERVER_HISTORY_FILE)
+			shouldRead = checkOk and exists == true
+		end
 
-    local memoryHistory = globalEnvironment.__UNDERAP_SERVER_HISTORY
-    if type(memoryHistory) == "table" then
-        for _, entry in ipairs(memoryHistory) do
-            addEntry(entry)
-        end
-    end
-
-    globalEnvironment.__UNDERAP_SERVER_HISTORY = history
-    globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES = times
-    return history
+		if shouldRead then
+			local ok, saved = pcall(function()
+				return HttpService:JSONDecode(readfile(SERVER_HISTORY_FILE))
+			end)
+			if ok and type(saved) == "table" then
+				for _, entry in ipairs(saved) do
+					addEntry(entry)
+				end
+			end
+		end
+	end
+	local memoryHistory = globalEnvironment.__UNDERAP_SERVER_HISTORY
+	if type(memoryHistory) == "table" then
+		for _, entry in ipairs(memoryHistory) do
+			addEntry(entry)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = history
+	return history
 end
-
 local function saveServerHistory(history)
-    local normalized = {}
-    local seen = {}
-    local now = os.time()
-    local times = globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES or {}
-    local entries = {}
-
-    for _, jobId in ipairs(history or {}) do
-        local visitedAt = tonumber(times[jobId]) or now
-        if type(jobId) == "string" and jobId ~= "" and not seen[jobId]
-            and now - visitedAt < SERVER_HISTORY_TTL_SECONDS then
-            seen[jobId] = true
-            times[jobId] = visitedAt
-            table.insert(normalized, jobId)
-            table.insert(entries, { jobId = jobId, visitedAt = visitedAt })
-        end
-    end
-
-    globalEnvironment.__UNDERAP_SERVER_HISTORY = normalized
-    globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES = times
-    if type(writefile) == "function" then
-        pcall(function()
-            writefile(SERVER_HISTORY_FILE, HttpService:JSONEncode({
-                version = 2,
-                ttlSeconds = SERVER_HISTORY_TTL_SECONDS,
-                entries = entries,
-            }))
-        end)
-    end
+	local normalized = {}
+	local seen = {}
+	for _, jobId in ipairs(history or {}) do
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(normalized, jobId)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = normalized
+	if type(writefile) == "function" then
+		pcall(function()
+			writefile(SERVER_HISTORY_FILE, HttpService:JSONEncode(normalized))
+		end)
+	end
 end
 
 local function rememberVisitedServer(history, jobId)
-    if type(jobId) ~= "string" or jobId == "" then
-        return history
-    end
-    local found = false
-    for _, savedJobId in ipairs(history) do
-        if savedJobId == jobId then
-            found = true
-            break
-        end
-    end
-    local times = globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES or {}
-    times[jobId] = os.time()
-    globalEnvironment.__UNDERAP_SERVER_HISTORY_TIMES = times
-    if not found then table.insert(history, jobId) end
-    saveServerHistory(history)
-    return history
+	if type(jobId) ~= "string" or jobId == "" then
+		return history
+	end
+	for _, savedJobId in ipairs(history) do
+		if savedJobId == jobId then
+			return history
+		end
+	end
+	table.insert(history, jobId)
+	saveServerHistory(history)
+	return history
 end
 
+-- Server saat ini selalu masuk riwayat. Target berikutnya juga dicatat sebelum
+-- dicoba agar tidak dipilih berulang kali dalam satu siklus pencarian.
 local initialServerHistory = loadServerHistory()
 rememberVisitedServer(initialServerHistory, game.JobId)
 print(
     "[SERVER HISTORY] JobId saat ini:",
     game.JobId,
-    "| server unik tersimpan (25 menit):",
+    "| server unik tersimpan:",
     #initialServerHistory
 )
 
-local function fetchPublicServerPage(placeId, cursor, sortOrder)
-	local sort = sortOrder == "Desc" and "Desc" or "Asc"
+local function fetchPublicServerPage(placeId, cursor)
 	local url = string.format(
-		"https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=%s&excludeFullGames=true&limit=100",
-		tostring(placeId), sort
+		"https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100",
+		tostring(placeId)
 	)
 	if type(cursor) == "string" and cursor ~= "" then
 		url ..= "&cursor=" .. HttpService:UrlEncode(cursor)
@@ -5474,8 +5294,6 @@ local function resetPublicServerSearchPass(search)
 	search.Queue = {}
 	search.Queued = {}
 	search.SeenCursors = {}
-	search.SortOrder = math.random(1, 2) == 1 and "Asc" or "Desc"
-	search.SharedError = nil
 end
 
 local function createPublicServerSearch()
@@ -5486,55 +5304,29 @@ local function createPublicServerSearch()
 	return search
 end
 
-local function takeQueuedPublicServer(search, visited, currentJobId, placeId)
-    local eligible = {}
-    for _, candidate in ipairs(search.Queue) do
-        if candidate.JobId ~= currentJobId
-            and not visited[candidate.JobId]
-            and not search.Attempted[candidate.JobId] then
-            table.insert(eligible, candidate)
-        end
-    end
-    if #eligible == 0 then return nil end
-
-    local selected, selectionError, requestOk = selectSharedServerFromCandidates(
-        eligible, placeId, currentJobId
-    )
-    if not requestOk then
-        search.SharedError = selectionError
-        return nil
-    end
-
-    if not selected then
-        local batchIds = {}
-        for _, candidate in ipairs(eligible) do
-            batchIds[candidate.JobId] = true
-            search.Attempted[candidate.JobId] = true
-            search.Queued[candidate.JobId] = nil
-        end
-        local remaining = {}
-        for _, candidate in ipairs(search.Queue) do
-            if not batchIds[candidate.JobId] then table.insert(remaining, candidate) end
-        end
-        search.Queue = remaining
-        return nil
-    end
-
-    local remaining = {}
-    for _, candidate in ipairs(search.Queue) do
-        if candidate.JobId ~= selected.JobId then table.insert(remaining, candidate) end
-    end
-    search.Queue = remaining
-    search.Queued[selected.JobId] = nil
-    search.Attempted[selected.JobId] = true
-    return selected
+local function takeQueuedPublicServer(search, visited, currentJobId)
+	while #search.Queue > 0 do
+		local index = math.random(1, #search.Queue)
+		local candidate = table.remove(search.Queue, index)
+		search.Queued[candidate.JobId] = nil
+		if
+			candidate.JobId ~= currentJobId
+			and not visited[candidate.JobId]
+			and not search.Attempted[candidate.JobId]
+		then
+			search.Attempted[candidate.JobId] = true
+			return candidate
+		end
+	end
+	return nil
 end
 
 local function restartExhaustedPublicServerSearch(search, currentJobId)
 	local hadOtherServers = search.FoundOtherServer
 
-	-- Riwayat bersama memiliki TTL 25 menit. Jangan menghapus daftar Attempted
-	-- di tengah pass ini agar snapshot yang sama tidak diproses berulang.
+	-- History lintas rejoin tidak pernah dihapus otomatis. Browser/API dapat
+	-- menampilkan subset server yang sama; menghapus history di sini membuat
+	-- akun berputar di kumpulan JobId yang itu-itu saja.
 	search.Attempted = {}
 	resetPublicServerSearchPass(search)
 
@@ -5552,12 +5344,7 @@ local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
 	end
 	visited[currentJobId] = true
 
-	local queued = takeQueuedPublicServer(search, visited, currentJobId, placeId)
-	if search.SharedError then
-		local sharedError = search.SharedError
-		search.SharedError = nil
-		return nil, sharedError, false
-	end
+	local queued = takeQueuedPublicServer(search, visited, currentJobId)
 	if queued then
 		rememberVisitedServer(history, queued.JobId)
 		return queued, "server baru", false
@@ -5574,7 +5361,7 @@ local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
 			return nil, "cursor server berulang; pencarian diulang dari awal", false
 		end
 
-		local page, fetchError = fetchPublicServerPage(placeId, search.Cursor, search.SortOrder)
+		local page, fetchError = fetchPublicServerPage(placeId, search.Cursor)
 		if not page then
 			return nil, fetchError, false
 		end
@@ -5610,12 +5397,7 @@ local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
 		search.Cursor = nextCursor
 		search.EndReached = nextCursor == nil
 
-		queued = takeQueuedPublicServer(search, visited, currentJobId, placeId)
-		if search.SharedError then
-			local sharedError = search.SharedError
-			search.SharedError = nil
-			return nil, sharedError, false
-		end
+		queued = takeQueuedPublicServer(search, visited, currentJobId)
 		if queued then
 			rememberVisitedServer(history, queued.JobId)
 			return queued, "server baru", false
@@ -5676,7 +5458,6 @@ local function TeleportNewPlaza(regionFilter)
         end
 
         clearNormalHopPending()
-        releaseSharedServerReservation(target)
         return false, "TeleportToPlaceInstance gagal: " .. tostring(teleportError)
     end
 
@@ -5744,50 +5525,26 @@ local function TeleportNewPlaza(regionFilter)
                 end
 
                 local triedCandidate = false
-                local sharedSelectionFailed = false
                 while #jobsId > 0 do
                     autoRejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
                     if autoRejoinState and autoRejoinState.Rejoining then
                         return false
                     end
 
-                    local candidate, selectionError, requestOk = selectSharedServerFromCandidates(
-                        jobsId, game.PlaceId, game.JobId
-                    )
-                    if not requestOk then
-                        warn("[SERVER HOP] Shared history gagal; hop ditahan agar akun tidak memilih server yang sama:", tostring(selectionError))
-                        sharedSelectionFailed = true
-                        break
-                    end
-                    if not candidate then
-                        warn("[SERVER HOP] Semua kandidat browser masih masuk cooldown shared 25 menit.")
-                        emptyResponseCount = 2
-                        break
-                    end
-
-                    for i = #jobsId, 1, -1 do
-                        if jobsId[i].jobId == candidate.JobId then
-                            table.remove(jobsId, i)
-                            break
-                        end
-                    end
+                    local index = math.random(1, #jobsId)
+                    local candidate = table.remove(jobsId, index)
                     triedCandidate = true
-                    rememberVisitedServer(history, candidate.JobId)
-                    print("[SERVER HOP] Kandidat acak shared dipilih:", candidate.JobId)
+                    rememberVisitedServer(history, candidate.jobId)
+                    print("[SERVER HOP] Mencoba JobId baru:", candidate.jobId)
                     task.wait(TELEPORT_DELAY_SECONDS)
                     setNormalHopPending(candidate)
                     local teleportCallOk, result = pcall(function()
-                        return ServerBrowserTeleport:InvokeServer(candidate.JobId, candidate.PlaceId)
+                        return ServerBrowserTeleport:InvokeServer(candidate.jobId, candidate.placeId)
                     end)
                     if teleportCallOk and result == true then
                         return true
                     end
                     clearNormalHopPending()
-                    releaseSharedServerReservation(candidate)
-                end
-
-                if sharedSelectionFailed then
-                    emptyResponseCount = 2
                 end
 
                 if #jobsId == 0 and browserSnapshotValid then
@@ -6399,10 +6156,20 @@ do
 		resolveCoreGui()
 		local LocalPlayer = PlayersService.LocalPlayer
 		local PlaceId = game.PlaceId
+		local VirtualInputManager
+		local VirtualUser
+
+		pcall(function()
+			VirtualInputManager = game:GetService("VirtualInputManager")
+		end)
+		pcall(function()
+			VirtualUser = game:GetService("VirtualUser")
+		end)
 
 		local state = {
 			Alive = true,
 			Attempts = 0,
+			ButtonAttempts = 0,
 			Connections = {},
 			FreshServerWorkerRunning = false,
 			JobId = game.JobId,
@@ -6435,6 +6202,15 @@ do
 			"you were kicked",
 			"kicked from this experience",
 			"server shutdown",
+		}
+
+		local RETRY_BUTTON_NAMES = {
+			["retry"] = true,
+			["reconnect"] = true,
+			["connect"] = true,
+			["try again"] = true,
+			["coba lagi"] = true,
+			["sambungkan kembali"] = true,
 		}
 
 		local function trackConnection(connection)
@@ -6489,6 +6265,35 @@ do
 			return text
 		end
 
+		local function trimLower(value)
+			return string.lower(tostring(value or "")):gsub("^%s+", ""):gsub("%s+$", "")
+		end
+
+		local function getButtonText(button)
+			if not button then
+				return ""
+			end
+
+			local directText = readObjectText(button)
+			if directText ~= "" then
+				return trimLower(directText)
+			end
+
+			for _, descendant in ipairs(button:GetDescendants()) do
+				if
+					descendant:IsA("TextLabel")
+					or descendant:IsA("TextButton")
+					or descendant:IsA("TextBox")
+				then
+					local nestedText = readObjectText(descendant)
+					if nestedText ~= "" then
+						return trimLower(nestedText)
+					end
+				end
+			end
+			return ""
+		end
+
 		local function collectPromptText(root)
 			if not root then
 				return ""
@@ -6511,10 +6316,31 @@ do
 			return table.concat(parts, " | ")
 		end
 
+		local function findRetryButton(root)
+			if not root then
+				return nil, nil
+			end
+
+			local objects = { root }
+			for _, descendant in ipairs(root:GetDescendants()) do
+				table.insert(objects, descendant)
+			end
+
+			for _, object in ipairs(objects) do
+				if object:IsA("GuiButton") and isVisible(object) then
+					local buttonText = getButtonText(object)
+					if RETRY_BUTTON_NAMES[buttonText] then
+						return object, buttonText
+					end
+				end
+			end
+			return nil, nil
+		end
+
 		local function findConnectionPrompt()
 			local coreGui = resolveCoreGui()
 			if not coreGui then
-				return nil, nil
+				return nil, nil, nil, nil
 			end
 
 			local roots = {}
@@ -6538,7 +6364,8 @@ do
 					local promptText = collectPromptText(root)
 					local matched = containsConnectionError(promptText)
 					if matched then
-						return root, promptText
+						local retryButton, buttonText = findRetryButton(root)
+						return root, promptText, retryButton, buttonText
 					end
 				end
 			end
@@ -6565,11 +6392,80 @@ do
 							current = current.Parent
 						end
 						local root = current or object
-						return root, text
+						local retryButton, buttonText = findRetryButton(root)
+						return root, text, retryButton, buttonText
 					end
 				end
 			end
-			return nil, nil
+			return nil, nil, nil, nil
+		end
+
+		local function pressGuiButton(button)
+			if not button or not isVisible(button) then
+				return false
+			end
+
+			local attempted = false
+			local position = button.AbsolutePosition
+			local size = button.AbsoluteSize
+			local centerX = position.X + size.X / 2
+			local centerY = position.Y + size.Y / 2
+
+			pcall(function()
+				GuiService.SelectedObject = button
+			end)
+			pcall(function()
+				button:Activate()
+				attempted = true
+			end)
+
+			if firesignal then
+				pcall(function()
+					firesignal(button.Activated)
+					firesignal(button.MouseButton1Down)
+					firesignal(button.MouseButton1Up)
+					firesignal(button.MouseButton1Click)
+					attempted = true
+				end)
+			end
+
+			if getconnections then
+				pcall(function()
+					for _, signal in ipairs({ button.Activated, button.MouseButton1Click }) do
+						for _, connection in ipairs(getconnections(signal)) do
+							if connection and type(connection.Fire) == "function" then
+								connection:Fire()
+								attempted = true
+							end
+						end
+					end
+				end)
+			end
+
+			if VirtualInputManager then
+				pcall(function()
+					VirtualInputManager:SendMouseMoveEvent(centerX, centerY, game)
+					VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 0)
+					task.wait(0.08)
+					VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 0)
+					VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+					task.wait(0.05)
+					VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+					attempted = true
+				end)
+			end
+
+			if VirtualUser then
+				pcall(function()
+					local point = Vector2.new(centerX, centerY)
+					local cameraCFrame = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+					VirtualUser:Button1Down(point, cameraCFrame)
+					task.wait(0.08)
+					VirtualUser:Button1Up(point, cameraCFrame)
+					attempted = true
+				end)
+			end
+			return attempted
 		end
 
 		local function clearErrorPrompt()
@@ -6578,7 +6474,8 @@ do
 			end)
 		end
 
-		-- Worker server baru. Selalu memilih melalui shared server pool.
+		-- Worker server baru. Dipakai setelah tombol Retry tidak berhasil atau
+		-- ketika disconnect tidak menyediakan tombol Retry.
 		local function startFreshServerWorker(reason)
 			if state.FreshServerWorkerRunning or not state.Alive then
 				return
@@ -6631,22 +6528,23 @@ do
 							end)
 							if not ok then
 								warn("[AUTO REJOIN] teleport gagal:", teleportError)
-								releaseSharedServerReservation(target)
 								state.TargetServer = nil
 								state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
 							elseif target.Attempts >= 2 then
-								-- Teleport tidak error tetapi JobId tidak berpindah; lepaskan reservasi.
+								-- Teleport tidak error tetapi JobId tidak berpindah. Jangan terus
+								-- mengulang server yang sama karena ini sering berakhir dengan 279.
 								warn("[AUTO REJOIN] target tidak merespons; mencoba server berikutnya")
-								releaseSharedServerReservation(target)
 								state.TargetServer = nil
 								state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
 							end
 						elseif searchesWithoutTarget >= 4 then
-							-- Jangan gunakan Teleport(PlaceId) karena memilih server acak
-							-- tanpa memeriksa shared history akun lain.
+							-- Fallback terakhir ketika daftar server publik sedang gagal dibaca.
 							searchesWithoutTarget = 0
-							state.NextAttemptAt = os.clock() + SERVER_BROWSER_RETRY_SECONDS
-							warn("[AUTO REJOIN] Belum ada server bebas dari shared cooldown; menunggu lalu mencari lagi.")
+							state.NextAttemptAt = os.clock() + 8
+							clearErrorPrompt()
+							pcall(function()
+								TeleportService:Teleport(PlaceId, LocalPlayer)
+							end)
 						else
 							state.NextAttemptAt = os.clock() + 3
 						end
@@ -6657,9 +6555,8 @@ do
 			end)
 		end
 
-		-- Jangan tekan Retry Roblox karena tombol itu dapat menyambungkan ulang
-		-- ke JobId yang sama tanpa melewati shared cooldown. Pilih target acak baru
-		-- melalui Cloudflare shared pool untuk semua akun.
+		-- Khusus Error 279/Connection Failed: tekan Retry maksimal dua kali.
+		-- Jika masih gagal, jangan menekan Retry selamanya; pilih server lain.
 		local function recoverConnectionPrompt(reason)
 			clearNormalHopPending()
 			if state.PromptRecoveryRunning or not state.Alive then
@@ -6668,14 +6565,67 @@ do
 
 			state.PromptRecoveryRunning = true
 			state.Rejoining = true
-			warn("[AUTO REJOIN] connection prompt; memilih server acak dari shared history:", reason or "unknown")
+			warn("[AUTO REJOIN] connection prompt:", reason or "unknown")
 
 			task.spawn(function()
-				task.wait(0.5)
-				state.PromptRecoveryRunning = false
-				if state.Alive and game.JobId == state.JobId then
-					startFreshServerWorker("Connection prompt - shared random server")
+				for attempt = 1, 2 do
+					if not state.Alive or game.JobId ~= state.JobId then
+						state.PromptRecoveryRunning = false
+						return
+					end
+
+					local prompt, promptText, retryButton, buttonText = findConnectionPrompt()
+					if not prompt then
+						-- Prompt bisa muncul beberapa frame setelah log/ErrorMessageChanged.
+						task.wait(1)
+						prompt, promptText, retryButton, buttonText = findConnectionPrompt()
+					end
+
+					if retryButton then
+						state.ButtonAttempts += 1
+						local pressed = pressGuiButton(retryButton)
+						print(
+							"[AUTO REJOIN] tombol",
+							tostring(buttonText or "Retry"),
+							pressed and "ditekan" or "gagal ditekan",
+							"(" .. tostring(attempt) .. "/2)"
+						)
+					else
+						warn(
+							"[AUTO REJOIN] tombol Retry tidak ditemukan:",
+							tostring(promptText or ""):sub(1, 160)
+						)
+					end
+
+					-- Beri waktu cukup pada Retry untuk memulai koneksi baru.
+					task.wait(7)
+					if game.JobId ~= state.JobId then
+						state.PromptRecoveryRunning = false
+						return
+					end
+
+					local remainingPrompt = findConnectionPrompt()
+					if not remainingPrompt then
+						-- Prompt menghilang biasanya berarti Retry sedang masuk server.
+						-- Tunggu sebentar; bila DataModel tetap tidak berpindah, gunakan
+						-- server baru agar tidak macet pada loading hitam.
+						task.wait(8)
+						if game.JobId ~= state.JobId or not state.Alive then
+							state.PromptRecoveryRunning = false
+							return
+						end
+						local promptAfterWait = findConnectionPrompt()
+						if not promptAfterWait then
+							-- Retry sudah diterima. Script lama akan hilang saat server baru
+							-- selesai dimuat; jangan memulai dua teleport bersamaan.
+							state.PromptRecoveryRunning = false
+							return
+						end
+					end
 				end
+
+				state.PromptRecoveryRunning = false
+				startFreshServerWorker("Retry gagal mengatasi Error 279")
 			end)
 		end
 
@@ -6836,16 +6786,6 @@ do
 				return
 			end
 
-			if state.TargetServer then
-				releaseSharedServerReservation(state.TargetServer)
-			end
-			local normalPending = globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING
-			if type(normalPending) == "table" and normalPending.TargetJobId then
-				releaseSharedServerReservation({
-					JobId = normalPending.TargetJobId,
-					PlaceId = normalPending.PlaceId,
-				})
-			end
 			warn(
 				"[AUTO REJOIN] TeleportInitFailed:",
 				tostring(teleportResult),
@@ -6872,14 +6812,7 @@ end
 --==================================================
 
 if not ensureRelayAccessKey() then
-    warn("[WEBHOOK RELAY] Access Key belum dimasukkan. Scanner tetap berjalan, tetapi webhook dan shared server history tidak tersedia.")
-else
-    local sharedMarked, sharedMarkError = markSharedServerVisited(game.PlaceId, game.JobId)
-    if sharedMarked then
-        print("[SERVER HISTORY] Server saat ini tercatat di shared pool selama 25 menit.")
-    else
-        warn("[SERVER HISTORY] Gagal mencatat server ke shared pool:", tostring(sharedMarkError))
-    end
+    warn("[WEBHOOK RELAY] Access Key belum dimasukkan. Scanner tetap berjalan, tetapi notifikasi webhook tidak akan terkirim.")
 end
 
 scan()
