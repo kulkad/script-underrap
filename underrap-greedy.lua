@@ -347,14 +347,14 @@ local ENABLE_SERVER2_HOP_WAIT = false -- ⬅️ true kalau mau nunggu S2 kelar s
 --==================================================
 
 local WEBHOOKS = {
-    LOW = "https://discord.com/api/webhooks/1556249938407464963/zr5Z8SPJY1tFABQKMcbY0vteotNb6mhxjcwsroIHL1dPJp68FWhyyL5mILbZU1j0RLWy",
-    MID = "https://discord.com/api/webhooks/1556250029205749860/ScUkJ3cH4IpFMHMgc2ihJ7wGKayC3T47krgcWKz6zWifc8tgJbxAoTrVRiJCCHw1aZm4",
-    HIGH = "https://discord.com/api/webhooks/1556250100731224104/Rc91SXAbnTedssiATPaSkiMzW1avSmsRBtg93l_-l-aaAZH5ehlQi17t9WG0fsVooMOg",
-    ["100K+"] = "https://discord.com/api/webhooks/1556250154380820551/4OvR-52MskIR7PFc1WxKbgJhQk359klE2iSFVa5xMtR9oDukCW-G5UcRVnibuRdF60_T",
-    BOOSTED = "https://discord.com/api/webhooks/1556250203961561088/er_A0xeXlsR3kcZ6yU94w9CkSwd-mQRSqqqjY1elr6ltQBZ2YI47M_NN413PPgjtpj8y",
-    NUKE = "https://discord.com/api/webhooks/1556250250014883923/2qUm0VbDB8pWF0XHMZnwYjtKfqj9PlS4GlpglLe8woiAzlnMvf995Q2Wsg6uQ8Olbbld",
-    DEEP_UNDERRAP = "https://discord.com/api/webhooks/1556250301286322211/w9z4F5MuyxamX9uHtYDFqhckowf37uhJI0nqiyex-UghxMnN9y48vFzjRW0fV7VzHRo7",
-    AUTO_BUY = "https://discord.com/api/webhooks/1556250385511882853/egiraUPm5EvO8GrPVUbgD3hvRRpW7_xPxu2vatqDVgyg8MvDSrQoZvi5n9yLLPXb_8Qf",
+    LOW = "",
+    MID = "",
+    HIGH = "",
+    ["100K+"] = "",
+    BOOSTED = "",
+    NUKE = "",
+    DEEP_UNDERRAP = "",
+    AUTO_BUY = "",
 }
 
 -- Alias biar kode lama yang pakai `AUTO_BUY_LIST[itemName]` tetep jalan
