@@ -343,18 +343,18 @@ local ENABLE_SERVER2_HOP_WAIT = false -- ⬅️ true kalau mau nunggu S2 kelar s
 
 --==================================================
 -- DISCORD WEBHOOK CONFIG
--- SEMUA WEBHOOK MENUJU 1 DISCORD SERVER
+-- Paste URL webhook di tiap baris. Kosongin ("") kalau tier gak dipakai.
 --==================================================
 
 local WEBHOOKS = {
-    LOW = "",
-    MID = "",
-    HIGH = "",
-    ["100K+"] = "",
-    BOOSTED = "",
-    NUKE = "",
-    DEEP_UNDERRAP = "",
-    AUTO_BUY = "",
+    LOW = "https://discord.com/api/webhooks/1556249938407464963/zr5Z8SPJY1tFABQKMcbY0vteotNb6mhxjcwsroIHL1dPJp68FWhyyL5mILbZU1j0RLWy",
+    MID = "https://discord.com/api/webhooks/1556250029205749860/ScUkJ3cH4IpFMHMgc2ihJ7wGKayC3T47krgcWKz6zWifc8tgJbxAoTrVRiJCCHw1aZm4",
+    HIGH = "https://discord.com/api/webhooks/1556250100731224104/Rc91SXAbnTedssiATPaSkiMzW1avSmsRBtg93l_-l-aaAZH5ehlQi17t9WG0fsVooMOg",
+    ["100K+"] = "https://discord.com/api/webhooks/1556250154380820551/4OvR-52MskIR7PFc1WxKbgJhQk359klE2iSFVa5xMtR9oDukCW-G5UcRVnibuRdF60_T",
+    BOOSTED = "https://discord.com/api/webhooks/1556250203961561088/er_A0xeXlsR3kcZ6yU94w9CkSwd-mQRSqqqjY1elr6ltQBZ2YI47M_NN413PPgjtpj8y",
+    NUKE = "https://discord.com/api/webhooks/1556250250014883923/2qUm0VbDB8pWF0XHMZnwYjtKfqj9PlS4GlpglLe8woiAzlnMvf995Q2Wsg6uQ8Olbbld",
+    DEEP_UNDERRAP = "https://discord.com/api/webhooks/1556250301286322211/w9z4F5MuyxamX9uHtYDFqhckowf37uhJI0nqiyex-UghxMnN9y48vFzjRW0fV7VzHRo7",
+    AUTO_BUY = "https://discord.com/api/webhooks/1556250385511882853/egiraUPm5EvO8GrPVUbgD3hvRRpW7_xPxu2vatqDVgyg8MvDSrQoZvi5n9yLLPXb_8Qf",
 }
 
 -- Alias biar kode lama yang pakai `AUTO_BUY_LIST[itemName]` tetep jalan
@@ -4106,7 +4106,7 @@ end
 --==================================================
 
 --==================================================
--- KIRIM MELALUI CLOUDFLARE RELAY KE RUTE YANG DIPILIH
+-- DIRECT DISCORD WEBHOOK ROUTING
 --==================================================
 --==================================================
 -- DIRECT DISCORD WEBHOOK SENDER
@@ -4120,69 +4120,125 @@ local function sendOneWebhook(route, payload, label, itemName)
         return false
     end
 
-    if not REQUEST then
-        warn("[DISCORD WEBHOOK] Request function tidak tersedia.")
-        return false
-    end
-
-    local response = safeRequest({
-        Url = webhookUrl,
-        Method = "POST",
-        Headers = {
-            ["Content-Type"] = "application/json",
-        },
-        Body = HttpService:JSONEncode(payload),
-    }, 3)
-
-    if not response then
-        warn("[DISCORD WEBHOOK] Tidak ada response:", label, itemName)
-        return false
-    end
-
-    local status = tonumber(
-        response.StatusCode
-        or response.StatusCodeValue
-        or response.Status
-    )
-
-    if response.Success == false
-        or (status and (status < 200 or status >= 300)) then
-
+    if type(REQUEST) ~= "function" then
         warn(
-            "[DISCORD WEBHOOK] Gagal:",
-            route,
-            "| Status:",
-            status or "unknown"
+            "[DISCORD WEBHOOK] Request function tidak tersedia atau bukan function. Type:",
+            type(REQUEST)
         )
-
         return false
     end
 
-    print("[DISCORD WEBHOOK] Sent:", route, "|", tostring(itemName))
-    return true
+    if type(payload) ~= "table" then
+        warn("[DISCORD WEBHOOK] Payload tidak valid:", route)
+        return false
+    end
+
+    local encodeOk, requestBody = pcall(function()
+        return HttpService:JSONEncode(payload)
+    end)
+
+    if not encodeOk then
+        warn(
+            "[DISCORD WEBHOOK] Gagal encode payload:",
+            route,
+            tostring(requestBody)
+        )
+        return false
+    end
+
+    local maxAttempts = 3
+    local lastError = "Unknown request error"
+
+    for attempt = 1, maxAttempts do
+        local requestOk, response = pcall(function()
+            return REQUEST({
+                Url = webhookUrl,
+                Method = "POST",
+                Headers = {
+                    ["Content-Type"] = "application/json",
+                },
+                Body = requestBody,
+            })
+        end)
+
+        if requestOk and type(response) == "table" then
+            local status = tonumber(
+                response.StatusCode
+                or response.StatusCodeValue
+                or response.Status
+            )
+            local responseBody = tostring(response.Body or response.body or "")
+            local failed = response.Success == false
+                or (status and (status < 200 or status >= 300))
+
+            if not failed then
+                print(
+                    "[DISCORD WEBHOOK] Sent:",
+                    route,
+                    "|",
+                    tostring(itemName),
+                    "| Status:",
+                    status or "accepted"
+                )
+                return true
+            end
+
+            lastError = "HTTP " .. tostring(status or "unknown")
+            if responseBody ~= "" then
+                lastError = lastError .. " | " .. string.sub(responseBody, 1, 350)
+            end
+
+            -- Retry hanya untuk rate-limit dan server error. Error payload (4xx lain)
+            -- langsung dilaporkan supaya tidak mengirim request yang sama berulang kali.
+            local shouldRetry = status == 429 or (status and status >= 500)
+            if not shouldRetry then
+                warn(
+                    "[DISCORD WEBHOOK] Gagal:",
+                    route,
+                    "|",
+                    lastError
+                )
+                return false
+            end
+
+            local responseHeaders = response.Headers or response.headers or {}
+            local retryAfter = tonumber(
+                responseHeaders["Retry-After"]
+                or responseHeaders["retry-after"]
+            )
+            local waitSeconds = retryAfter or (0.5 * attempt)
+            task.wait(math.max(0.5, math.min(waitSeconds, 5)))
+        else
+            lastError = requestOk
+                and ("Invalid response type: " .. type(response))
+                or tostring(response)
+
+            if attempt < maxAttempts then
+                task.wait(0.5 * attempt)
+            end
+        end
+    end
+
+    warn(
+        "[DISCORD WEBHOOK] Gagal setelah",
+        maxAttempts,
+        "percobaan:",
+        route,
+        "|",
+        tostring(label),
+        "|",
+        tostring(itemName),
+        "|",
+        lastError
+    )
+    return false
 end
 
-local function sendWebhook(webhookType, ownerId, listing)
+local function sendWebhookUnsafe(webhookType, ownerId, listing)
+    local route = tostring(webhookType)
 
-	    local route = tostring(webhookType)
-
-    if not WEBHOOKS[route] or WEBHOOKS[route] == "" then
+    if type(WEBHOOKS[route]) ~= "string" or WEBHOOKS[route] == "" then
         warn("[DISCORD WEBHOOK] URL belum dikonfigurasi:", route)
-        return false
-    end
-
-    if not REQUEST then
-        warn("[DISCORD WEBHOOK] Request function tidak tersedia.")
-        return false
-    end
-
-    if not RELAY_ENDPOINT or RELAY_ENDPOINT == "" then
-        warn("[WEBHOOK RELAY] Endpoint belum dikonfigurasi:", webhookType)
-        return false
-    end
-
-    if not REQUEST then
-        warn("[WEBHOOK RELAY] Request function tidak tersedia.")
         return false
     end
 
@@ -4307,14 +4363,33 @@ local function sendWebhook(webhookType, ownerId, listing)
         embeds = { embed },
     }
 
-       return sendOneWebhook(
+    return sendOneWebhook(
         route,
         payload,
         route,
         listing.itemName
     )
+end
 
-    return ok1
+-- Bungkus builder webhook supaya error fungsi/helper di payload tidak mematikan scanner.
+local function sendWebhook(webhookType, ownerId, listing)
+    local ok, result = pcall(
+        sendWebhookUnsafe,
+        webhookType,
+        ownerId,
+        listing
+    )
+
+    if not ok then
+        warn(
+            "[DISCORD WEBHOOK] Exception saat menyiapkan/mengirim payload:",
+            tostring(webhookType),
+            tostring(result)
+        )
+        return false
+    end
+
+    return result == true
 end
 
 --==================================================
@@ -4447,12 +4522,6 @@ local buyerAvatarUrl = getOwnerAvatarUrl(lp.UserId)
     end
 
     return sent
-
-    if ok1 and DEBUG then
-        print("[AUTO-BUY WEBHOOK] Sent S1:", itemName)
-    end
-
-    return ok1
 end
 
 --==================================================
