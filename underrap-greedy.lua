@@ -1,13 +1,9 @@
 do
     local realWarn = warn
     local realPrint = print
-    local blocked = {
-        "API HTTP error",
-        "Semua server udah dikunjungi",
-        "Mencari server lagi",
-        "Tidak menemukan server baru",
-        "Rate-limited",
-    }
+    -- Jangan sembunyikan log server-hop/auto-rejoin; pesan ini diperlukan
+    -- untuk mengetahui alasan refresh, rate-limit, atau teleport gagal.
+    local blocked = {}
 
     local function shouldBlock(msg)
         local m = tostring(msg or "")
@@ -38,15 +34,14 @@ print("[Silent Filter] Aktif")
 --// 3. TextureID dari MeshPart/SpecialMesh dipakai sebagai thumbnail Discord
 --// 4. Semua webhook dikirim SELESAI terlebih dahulu
 --// 5. Setelah webhook selesai, scanner baru server hop
---// 6. Server hop memakai Roblox Public Server API
---// 7. Menangani TeleportInitFailed
+--// 6. Normal server hop memakai browser remote dengan Public Server API sebagai fallback
+--// 7. Auto-rejoin memakai Retry prompt + Public Server API fallback
 --// + AUTO-BUY & SALES CHART (ditambahkan)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
-local CollectionService = game:GetService("CollectionService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
@@ -87,38 +82,24 @@ local LOW_RAP_MIN_DIFF = 70          -- selisih minimal 60 RAP (ubah ke 70 kalau
 local DEBUG = false
 local DUMP_RAW_DATA = false
 
-local SAFE_MODE = true
+local SAFE_MODE = false
 local SAFE_SCAN_COOLDOWN_SECONDS = 10
 local SAFE_HOP_COOLDOWN_SECONDS = 20
 local SAFE_MAX_WEBHOOKS_PER_SCAN = 40
-local SAFE_SERVER_HOP_RETRY_LIMIT = 1
-
 local WEBHOOK_DELAY_SECONDS = 0.3
 local BOOTH_LOAD_DELAY_SECONDS = 0.2
 local BOOTH_LOAD_TIMEOUT_SECONDS = 20
+local BOOTH_LOAD_POLL_SECONDS = 0.75
+local BOOTH_LOAD_STABLE_READS = 3
 
-local SERVER_HOP_DELAY_SECONDS = 1
-local SERVER_HOP_FAILURE_RETRY_DELAY_SECONDS = 1
-local SERVER_HOP_COOLDOWN_SECONDS = SAFE_HOP_COOLDOWN_SECONDS
 local ENABLE_SERVER_HOP = true
-local MIN_PREFERRED_PLAYERS = 10
-local MAX_PREFERRED_PLAYERS = 25
-local MIN_FALLBACK_PLAYERS = 5
-local SERVER_API_MAX_PAGES = 3
-local SERVER_HOP_CYCLE = 15
-local PREFERRED_HOP_COUNT = 14
-local TELEPORT_SETTING_KEY = "ApayaServerHopCount"
+local TELEPORT_DELAY_SECONDS = 2
+local SERVER_BROWSER_RETRY_SECONDS = 8
+local SERVER_API_MAX_PAGES_PER_SEARCH = 5
 
-local lastServerHopAt = 0
 local lastScanAt = 0
 local scanInProgress = false
-local hopInProgress = false
-local hopAttemptCount = 0
-local blockedServerIds = {}
-local visitedServers = {}          -- placeholder, di-load nanti
-local lastTeleportTargetId = nil
-local preparedServerId = nil
--- forward declaration biar bisa dipanggil sebelum di-assign
+-- Forward declaration; implementasi memakai ServerBrowserTeleport.
 local serverHop
 
 --==================================================
@@ -129,6 +110,7 @@ local AUTO_BUY_ENABLED = true   -- matikan kalau gak mau auto-buy
 -- Nilai di AUTO_BUY_LIST = GAP di bawah RAP untuk item tersebut.
 -- Contoh: ["Queen Blade"] = 1500 berarti max beli = RAP terbaru - 1500.
 -- Atur gap tiap item sendiri; nilai awal 1500 hanyalah placeholder.
+
 local AUTO_BUY_LIST = {
     ["Pulseheart Set"] = 400, 
     --["Cosmic Wrath"] = 5000, 
@@ -300,6 +282,7 @@ local AUTO_BUY_LIST = {
     ["Poisoned Bunny Emote"] = 100, 
     ["Poisoned Bunny Explosion"] = 100, 
 }
+
 -- Pencocokan nama item dibuat case-insensitive dan dipakai bersama
 -- oleh pengecekan sales history serta logika auto-buy.
 local function findAutoBuyGap(name)
@@ -345,7 +328,7 @@ end
 --==================================================
 
 local SALES_HISTORY_DAYS = 6
-local MIN_SALES_COUNT = 20
+local MIN_SALES_COUNT = 50
 
 -- Syarat auto-buy untuk under-100 dan under-50%
 local AUTO_BUY_MIN_DAYS_WITH_SALES = 2          -- minimal berapa hari yang mencapai target
@@ -355,36 +338,17 @@ local AUTO_BUY_MIN_DAILY_SALES = 30             -- target penjualan per hari
 -- WEBHOOK DELAY CONFIG
 --==================================================
 local SECOND_WEBHOOK_DELAY = 7  -- detik (recommended 10-15)
-local ENABLE_SERVER2_WEBHOOK = true  -- ⬅️ ubah ke true kalau mau aktifkan Server 2
-local ENABLE_SERVER2_HOP_WAIT = true -- ⬅️ true kalau mau nunggu S2 kelar sebelum hop
+local ENABLE_SERVER2_WEBHOOK = false  -- ⬅️ ubah ke true kalau mau aktifkan Server 2
+local ENABLE_SERVER2_HOP_WAIT = false -- ⬅️ true kalau mau nunggu S2 kelar sebelum hop
 
 --==================================================
--- WEBHOOKS (2 SERVER)
+-- CLOUDFLARE WEBHOOK RELAY
+-- URL Discord disimpan sebagai Secret di Cloudflare, bukan di script publik.
+-- Access Key dimasukkan lewat popup sekali dan disimpan lokal oleh executor.
 --==================================================
-local WEBHOOKS = {
-    -- SERVER 1 (kode kirim langsung)
-    SERVER1 = {
-        LOW = "https://discord.com/api/webhooks/1575960903801643133/BFJIRVXPnVxAuGE2IwXD6IO5JRQXY0ZDAGNDLHFWXSOnlTj4dhRvxo_xXajT1gw1vJKb",
-        MID = "https://discord.com/api/webhooks/1575961198829117550/q5Z7M-q7R5AapL9rsVcbvjQ7KVzSxksMRobB8rOFEyTY_uK0kC_tsSGfs4sidFSYqVUE",
-        HIGH = "https://discord.com/api/webhooks/1575961248523354112/sh0WXPHpTh2yZPTzZOtZdPXOXZBjq24qe3qoME9PFqIyHw9B26oJ7o1ucDLSZaExFUOo",
-        ["100K+"] = "https://discord.com/api/webhooks/1575961310074503318/C9hOZNxqz_s5heEwIozNGO7yTN8r-8SY97jzVYPNHVkkocDU4YxEWtWNGwRjn01XKlhN",
-        BOOSTED = "https://discord.com/api/webhooks/1575961363199566006/NFNMZZkeapumJE_DyjqInsHl6W83-uphjxm3cTxW2wh6NLeCJWRRjF-fHMDtXPP47W5w",
-        NUKE = "https://discord.com/api/webhooks/1575961419206098986/hAHH5sgNs71VEatchzDw7YL8XyZLf7Oo9JnCPgBuYBshebyWet5CoIjEtTRH7scO-T-y",
-        DEEP_UNDERRAP = "https://discord.com/api/webhooks/1575961477624500354/bVTFYTiXFhxPl9q_KGAFAuKytoI9n6Oep1oJ3C3fruRBoaJbvSircbonQ8fzBjTaDuKO",
-        AUTO_BUY = "https://discord.com/api/webhooks/1575961546851360948/Fpn5FeNbzU_w4j5E5BIT5_AVPWkiro_FiR-yIm9NNDxdlMZx9yfn40bJ5ybn7qAs9vfF",
-    },
-    -- SERVER 2 (kode kirim setelah delay) — DISABLED
-    SERVER2 = {
-        LOW = "https://discord.com/api/webhooks/1551501843773784134/B_TyApwNmK70RXS3_hUtjqjPYwWU2y9ZzogQ5Hhen-mvg0OI0tFqgp6C-vKxv3FwWjjA",
-        MID = "https://discord.com/api/webhooks/1551501902498500702/sbF6owgb1-i-cRYUhOajnKjlb-etcTUDBoI_MmrAGzTaLYp2dESb5BZGNRhgWtkErGkD",
-        HIGH = "https://discord.com/api/webhooks/1551501956130799716/C5VIlFFjBf01AjnsVtspKfckDPfRO5uqJshw7uQ32YHMkNpb-iHn0L2ygB4WxDYXaWnd",
-        ["100K+"] = "https://discord.com/api/webhooks/1551502081050017865/gWokJ-KdVhkBLt0uP3G8_34jaw3-ylCzJ_zQ6OxJnbNqkV_S-IlGz16YegPcLkJ7X48n",
-        BOOSTED = "https://discord.com/api/webhooks/1551502193482399764/3ZkOX2PhlrsYFztaGW-U6kjFKrXEybRXBTwPwUqbUzQ1MTPgIW4nYW54AWZkSRD2--Ws",
-        NUKE = "https://discord.com/api/webhooks/1551502133738741761/vM_TPC3osHpvVg3wU5QEBCPtYo6LMrAkPdB4g_BTfRyX9Zx1srPih6B3Ew1_vSAUwh-R",
-        DEEP_UNDERRAP = "https://discord.com/api/webhooks/1551502008153014272/w8HH1oUVcd5YcChmyFGsIZDmaoYyqILPTviecTniw4YWkrCoFCxBGBtmM7IehwCvEwr4",
-        AUTO_BUY = "https://discord.com/api/webhooks/1553920710508945551/O4RirCUjuiBN5bVTyOwGnguwEuBzNmItLd9_sWvGKlymT7USpcRyOQaf5uWclRFxYEJU",
-    },
-}
+local RELAY_ENDPOINT = "https://discord-webhook-relay.underrap-scanner.workers.dev/notify"
+local RELAY_KEY_FILE = "underap_relay_access_key.txt"
+local RELAY_ACCESS_KEY = nil
 
 -- Alias biar kode lama yang pakai `AUTO_BUY_LIST[itemName]` tetep jalan
 -- (gak perlu diubah kalau kamu udah fix dari sebelumnya)
@@ -957,28 +921,129 @@ local BOOSTED_ITEMS = {
     ["Blazing Azure Talon"] = true,
 }
 
+
+--==================================================
+-- DYNAMIC BOOST DETECTOR (diadaptasi dari underfix.lua)
+--==================================================
+local DYNAMIC_BOOST_CONFIG = {
+    Enabled = true,
+    HistoryDays = 30,
+    CacheTTL = 30 * 60,
+    RecentDays = 7,
+    NewItemWindowDays = 10,
+    MinimumStableDays = 5,
+    StableRangePercent = 15,
+    StableAverageMovePercent = 8,
+    StableDriftPercent = 10,
+    DeclinePercent = 10,
+    DeclineMoveShare = 0.60,
+    UnstableRangePercent = 25,
+    UnstableAverageMovePercent = 12,
+    UnstableSingleMovePercent = 20,
+    RegistryFile = "boosted_item_registry.json",
+Whitelist = {
+-- Item di sini tidak pernah dimasukkan ke cache/webhook boost.
+-- Bisa pakai nama saja atau format "Type:Nama Item" (tidak sensitif huruf besar/kecil).
+["Chroma Blade"] = true,
+["Blossom Dragon"] = true,
+["Bloom Shuriken"] = true,
+["Icebound Dominus"] = true,
+["Ice Warrior"] = true,
+["Kingdom's Blade"] = true,
+["Kitsune"] = true,
+["Noob"] = true,
+["Ranked Season 15 Top 50"] = true,
+["Ranked Season 12 Top 50"] = true,
+["Sandstorm Slasher"] = true,
+["Seraphim"] = true,
+["Whitefire Blade"] = true,
+["Avis Scythe"] = true,
+["Bunny"] = true,
+["Bloomlight Greatscythe"] = true,
+["Duet of Destruction"] = true,
+["Fire Dragon"] = true,
+["Frog"] = true,
+["Frost Dragon"] = true,
+["Galactic Veilpiercer"] = true,
+["Guardian Spear"] = true,
+["Icarus' Scythe"] = true,
+["Keyblade"] = true,
+["Rose Backsword"] = true,
+["Rose Railgun"] = true,
+["Sci Fi Axe"] = true,
+["Siam Ember Axe"] = true,
+["Tidewither"] = true,
+["Venom Blade"] = true,
+["Water Bow"] = true,
+["Pink Ninja Katana"] = true,
+["Chroma Fortune Cleaver"] = true,
+["Aethertech Blade"] = true,
+["Clockwork Blueblade"] = true,
+["Polar Bear"] = true,
+["reindeer"] = true, 
+["Chroma Ninja Katana"] = true, 
+    ["Deathrider"] = true, 
+    ["Queen Blade (Finisher)"] = true, 
+
+
+},
+ForceBoost = {
+["Skeleton Dance"] = true,
+["Riftflare Blade"] = true,
+["Blue Bunny Katana"] = true,
+["Kitsune"] = true,
+["Ranked Season 12 Top 50"] = true,
+["Sandstorm Slasher"] = true,
+["Blossom Dragon"] = true,
+["Kingdom Blade"] = true,
+["Dual Chroma Blasters"] = true,
+["Solblade Sentinel"] = true,
+["Celestial Dawn Blade"] = true,
+["Dual Nebula Blasters"] = true,
+["Ranked Season 16 Top 50"] = true,
+["Blossom Dragon (Finisher)"] = true,
+["Stardust Katana"] = true,
+["Blossom Blade"] = true,
+["Blade of the Fallen King"] = true,
+["Dual Wispwind Reaper"] = true,
+["Chroma DJ"] = true,
+["Ranked Season 13 Top 200"] = true,
+    ["Zeus' Lightning (Finisher)"] = true,
+    ["Rose Wand"] = true,
+    ["Germany Football"] = true,
+    ["Clockwork Blueblade"] = true,
+    ["Ice Warrior"] = true,
+    ["Eternal Clockwork"] = true,
+    ["Lunar Parasol"] = true,
+    ["Dream Scythe"] = true,
+    ["Dual Cyber Sickle (Finisher)"] = true,
+    ["Kitty's Big Hug"] = true,
+
+    
+
+
+
+
+},
+}
+
+-- ForceBoost juga mencakup seluruh MANUAL BOOSTED LIST milik jas.txt.
+for boostedName, enabled in pairs(BOOSTED_ITEMS) do
+    if enabled and type(boostedName) == "string" and boostedName ~= "" then
+        DYNAMIC_BOOST_CONFIG.ForceBoost[boostedName] = true
+    end
+end
+
 --==================================================
 -- MANUAL NUKE LIST
 --==================================================
 
 local NUKE_ITEMS = {
-    ["Eternal Piercer"] = 27000,
-    ["Love For You"] = 12000,
-    ["Winter Wolf"] = 18000,
-    ["Kitty Katana"] = 12600,
-    ["Chroma Blade"] = 14500,
-    ["Milk & Cookies"] = 2700,
-    ["Bunny"] = 120000,
-    ["Sitting"] = 2200,
-    ["Rose gift"] = 11200,
-    ["Borealis"] = 27000,
-    ["Ranked Season 15 Top 50"] = 31000,
-    ["Icebound Dominus"] = 30000,
-    ["Regret Blades"] = 18000,
-    ["Celestial Whisper"] = 21000,
-    ["Royal Duality"] = 40000,
-    ["Queen Blade"] = 27500,
+    ["Eternal Piercer"] = 31500,
+    ["Rose gift"] = 11700,
     ["Eternum Galepiercer"] = 9000,
+    ["Blossom Katana"] = 6300,
+    ["Brutality Affection Bat"] = 7300,
     ["Zombie Slide"] = 110000,
 }
 
@@ -987,7 +1052,7 @@ local NUKE_ITEMS = {
 --==================================================
 
 local RAP_TIERS = {
-    { Name = "LOW", Min = 100, Max = 3000 },
+    { Name = "LOW", Min = 300, Max = 3000 },
     { Name = "MID", Min = 3001, Max = 9999 },
     { Name = "HIGH", Min = 10000, Max = 99999 },
     { Name = "100K+", Min = 100000, Max = math.huge },
@@ -1029,10 +1094,6 @@ local function getResponseBody(response)
     end
 
     return response.Body or response.body
-end
-
-local function canDoServerHop()
-    return os.clock() - lastServerHopAt >= SERVER_HOP_COOLDOWN_SECONDS
 end
 
 local function canDoScan()
@@ -1087,7 +1148,6 @@ do
 
         if os.time() - startTime > loadTimeout then
             warn("[Scanner] Game gak kelar load " .. loadTimeout .. " detik, stop.")
-            blockedServerIds[tostring(game.JobId)] = true
             return
         end
     end
@@ -1168,6 +1228,19 @@ if not ReplicatedInstances then
     return
 end
 
+-- ItemInfo/Inventory dipakai untuk icon item dan key RAP yang membedakan varian.
+local SharedModules = ReplicatedStorage:WaitForChild("Shared", 30)
+local ItemInfoModule = SharedModules and SharedModules:WaitForChild("ItemInfo", 30)
+local ItemInfo = ItemInfoModule and safeRequire(ItemInfoModule, "ItemInfo", 3)
+
+local InventoryModule = SharedModules and SharedModules:WaitForChild("Inventory", 30)
+local InventoryContainer = InventoryModule and safeRequire(InventoryModule, "Inventory", 3)
+local Inventory = type(InventoryContainer) == "table" and InventoryContainer.Client or nil
+
+if not ItemInfo then
+    warn("[ITEM IMAGE] ItemInfo tidak tersedia; icon akan memakai fallback model/texture.")
+end
+
 --==================================================
 -- EMOTE DATABASE
 --==================================================
@@ -1209,6 +1282,318 @@ end
 
 local RAPHistoryRequest =
     Net:RemoteFunction("RequestRAPHistory")
+
+--==================================================
+-- SERVER BROWSER REMOTES (mengikuti Pasted text(1).txt)
+--==================================================
+local Shared = ReplicatedStorage:WaitForChild("Shared", 30)
+local ServerBrowserDataModule = Shared and Shared:WaitForChild("ServerBrowserData", 30)
+local UniverseIdsModule = Shared and Shared:WaitForChild("UniverseIds", 30)
+local ServerBrowserData = ServerBrowserDataModule
+    and safeRequire(ServerBrowserDataModule, "ServerBrowserData", 3)
+local UniverseIds = UniverseIdsModule
+    and safeRequire(UniverseIdsModule, "UniverseIds", 3)
+
+local RefreshServerBrowser
+local ServerBrowserTeleport
+pcall(function()
+    RefreshServerBrowser = Net:RemoteFunction("RefreshServerBrowser")
+    ServerBrowserTeleport = Net:RemoteFunction("ServerBrowserTeleport")
+end)
+
+if not ServerBrowserData then
+    warn("[SERVER HOP] ServerBrowserData tidak tersedia; normal server hop tidak dapat membaca browser.")
+end
+if not UniverseIds then
+    warn("[SERVER HOP] UniverseIds tidak tersedia; normal server hop tidak dapat menentukan plaza.")
+end
+if not RefreshServerBrowser or not ServerBrowserTeleport then
+    warn("[SERVER HOP] Remote browser belum tersedia (RefreshServerBrowser/ServerBrowserTeleport).")
+end
+
+-- HTTP request dipakai khusus fallback auto-rejoin melalui Public Server API.
+local httpRequest = REQUEST
+local globalEnvironment = getgenv and getgenv() or _G
+
+--==================================================
+-- ACCESS KEY CLOUDFLARE RELAY
+--==================================================
+-- Normalize first: clipboard pastes can include invisible whitespace/newlines.
+-- Access keys generated by the PowerShell helper use Base64URL characters only.
+local function normalizeRelayAccessKey(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+
+    local cleaned = value:gsub("%s+", "")
+    if #cleaned < 32 or #cleaned > 100 then
+        return nil
+    end
+
+    for index = 1, #cleaned do
+        local byte = string.byte(cleaned, index)
+        local isDigit = byte >= 48 and byte <= 57
+        local isUpper = byte >= 65 and byte <= 90
+        local isLower = byte >= 97 and byte <= 122
+        local isDash = byte == 45
+        local isUnderscore = byte == 95
+        if not (isDigit or isUpper or isLower or isDash or isUnderscore) then
+            return nil
+        end
+    end
+
+    return cleaned
+end
+
+local function isValidRelayAccessKey(value)
+    return normalizeRelayAccessKey(value) ~= nil
+end
+
+local function getStoredRelayAccessKey()
+    local cached = normalizeRelayAccessKey(globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY)
+    if cached then
+        globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY = cached
+        return cached
+    end
+
+    if type(readfile) == "function" then
+        local ok, saved = pcall(function()
+            if type(isfile) == "function" and not isfile(RELAY_KEY_FILE) then
+                return nil
+            end
+            return readfile(RELAY_KEY_FILE)
+        end)
+        local cleaned = ok and normalizeRelayAccessKey(saved) or nil
+        if cleaned then
+            globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY = cleaned
+            return cleaned
+        end
+    end
+
+    return nil
+end
+
+local function promptForRelayAccessKey()
+    local guiParent
+    if type(gethui) == "function" then
+        local ok, result = pcall(gethui)
+        if ok and result then guiParent = result end
+    end
+    if not guiParent then
+        local ok, result = pcall(function()
+            return game:GetService("CoreGui")
+        end)
+        if ok and result then guiParent = result end
+    end
+    if not guiParent then
+        local ok, result = pcall(function()
+            return LocalPlayer:WaitForChild("PlayerGui", 10)
+        end)
+        if ok and result then guiParent = result end
+    end
+    if not guiParent then
+        warn("[WEBHOOK RELAY] Tidak bisa membuka popup Access Key; webhook dinonaktifkan untuk sesi ini.")
+        return false
+    end
+
+    local finished = false
+    local enteredKey = nil
+    local screenGui
+    local createOk, createError = pcall(function()
+        local existing = guiParent:FindFirstChild("UnderRapRelayKeyPrompt")
+        if existing then existing:Destroy() end
+
+        screenGui = Instance.new("ScreenGui")
+        screenGui.Name = "UnderRapRelayKeyPrompt"
+        screenGui.ResetOnSpawn = false
+        screenGui.IgnoreGuiInset = true
+        screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+        local frame = Instance.new("Frame")
+        frame.Name = "Main"
+        frame.Size = UDim2.fromOffset(420, 238)
+        frame.Position = UDim2.new(0.5, -210, 0.5, -119)
+        frame.BackgroundColor3 = Color3.fromRGB(24, 27, 34)
+        frame.BorderSizePixel = 0
+        frame.Parent = screenGui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 12)
+        corner.Parent = frame
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(75, 145, 255)
+        stroke.Thickness = 1.5
+        stroke.Parent = frame
+
+        local title = Instance.new("TextLabel")
+        title.BackgroundTransparency = 1
+        title.Position = UDim2.fromOffset(18, 14)
+        title.Size = UDim2.new(1, -36, 0, 30)
+        title.Font = Enum.Font.GothamBold
+        title.Text = "Under RAP — Webhook Relay"
+        title.TextColor3 = Color3.fromRGB(245, 247, 250)
+        title.TextSize = 18
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = frame
+
+        local description = Instance.new("TextLabel")
+        description.BackgroundTransparency = 1
+        description.Position = UDim2.fromOffset(18, 50)
+        description.Size = UDim2.new(1, -36, 0, 42)
+        description.Font = Enum.Font.Gotham
+        description.Text = "Paste Access Key yang diberikan pemilik script. Key disimpan lokal, bukan di GitHub."
+        description.TextColor3 = Color3.fromRGB(185, 192, 205)
+        description.TextSize = 12
+        description.TextWrapped = true
+        description.TextXAlignment = Enum.TextXAlignment.Left
+        description.Parent = frame
+
+        local input = Instance.new("TextBox")
+        input.Name = "AccessKeyInput"
+        input.Position = UDim2.fromOffset(18, 104)
+        input.Size = UDim2.new(1, -36, 0, 42)
+        input.BackgroundColor3 = Color3.fromRGB(38, 43, 53)
+        input.BorderSizePixel = 0
+        input.ClearTextOnFocus = false
+        input.Font = Enum.Font.Code
+        input.PlaceholderText = "Paste Access Key di sini..."
+        input.PlaceholderColor3 = Color3.fromRGB(130, 138, 152)
+        input.Text = ""
+        input.TextColor3 = Color3.fromRGB(245, 247, 250)
+        input.TextSize = 13
+        input.TextXAlignment = Enum.TextXAlignment.Left
+        input.Parent = frame
+        local inputPadding = Instance.new("UIPadding")
+        inputPadding.PaddingLeft = UDim.new(0, 10)
+        inputPadding.PaddingRight = UDim.new(0, 10)
+        inputPadding.Parent = input
+        local inputCorner = Instance.new("UICorner")
+        inputCorner.CornerRadius = UDim.new(0, 7)
+        inputCorner.Parent = input
+
+        local status = Instance.new("TextLabel")
+        status.Name = "Status"
+        status.BackgroundTransparency = 1
+        status.Position = UDim2.fromOffset(18, 151)
+        status.Size = UDim2.new(1, -36, 0, 24)
+        status.Font = Enum.Font.Gotham
+        status.Text = "Access Key diperlukan untuk mengirim notifikasi."
+        status.TextColor3 = Color3.fromRGB(170, 180, 195)
+        status.TextSize = 11
+        status.TextXAlignment = Enum.TextXAlignment.Left
+        status.Parent = frame
+
+        local saveButton = Instance.new("TextButton")
+        saveButton.Name = "SaveButton"
+        saveButton.Position = UDim2.fromOffset(18, 184)
+        saveButton.Size = UDim2.new(1, -36, 0, 38)
+        saveButton.BackgroundColor3 = Color3.fromRGB(55, 125, 235)
+        saveButton.BorderSizePixel = 0
+        saveButton.Font = Enum.Font.GothamBold
+        saveButton.Text = "SAVE ACCESS KEY"
+        saveButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+        saveButton.TextSize = 13
+        saveButton.Parent = frame
+        local buttonCorner = Instance.new("UICorner")
+        buttonCorner.CornerRadius = UDim.new(0, 7)
+        buttonCorner.Parent = saveButton
+
+        saveButton.MouseButton1Click:Connect(function()
+            local key = normalizeRelayAccessKey(input.Text or "")
+            if not key then
+                status.Text = "Key tidak valid. Periksa lalu paste ulang."
+                status.TextColor3 = Color3.fromRGB(255, 125, 125)
+                return
+            end
+
+            enteredKey = key
+            RELAY_ACCESS_KEY = key
+            globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY = key
+
+            local savedToFile = false
+            if type(writefile) == "function" then
+                savedToFile = pcall(function()
+                    writefile(RELAY_KEY_FILE, key)
+                end)
+            end
+
+            input.Text = ""
+            status.Text = savedToFile
+                and "Access Key tersimpan. Menutup..."
+                or "Key aktif untuk sesi ini; file API executor tidak tersedia."
+            status.TextColor3 = Color3.fromRGB(130, 230, 155)
+            finished = true
+        end)
+
+        screenGui.Parent = guiParent
+    end)
+
+    if not createOk then
+        warn("[WEBHOOK RELAY] Gagal membuat popup Access Key:", tostring(createError))
+        return false
+    end
+
+    while not finished do
+        if not screenGui or not screenGui.Parent then
+            break
+        end
+        task.wait(0.1)
+    end
+
+    if screenGui then
+        pcall(function() screenGui:Destroy() end)
+    end
+
+    return isValidRelayAccessKey(enteredKey or RELAY_ACCESS_KEY)
+end
+
+local function ensureRelayAccessKey()
+    local savedKey = getStoredRelayAccessKey()
+    if savedKey then
+        RELAY_ACCESS_KEY = savedKey
+        print("[WEBHOOK RELAY] Access Key lokal berhasil dimuat.")
+        return true
+    end
+
+    print("[WEBHOOK RELAY] Access Key belum ada; membuka popup konfigurasi.")
+    return promptForRelayAccessKey()
+end
+
+-- Penanda perpindahan server yang memang dimulai oleh normal server hop.
+-- Mencegah PlayerRemoving/AncestryChanged menyalakan auto-rejoin kedua.
+local function setNormalHopPending(target)
+    globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING = {
+        JobId = game.JobId,
+        TargetJobId = target and target.JobId or nil,
+        PlaceId = target and target.PlaceId or game.PlaceId,
+        StartedAt = os.clock(),
+    }
+end
+
+local function clearNormalHopPending()
+    local pending = globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING
+    if type(pending) ~= "table" or pending.JobId == game.JobId then
+        globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING = nil
+    end
+end
+
+local function isNormalHopPending()
+    local pending = globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING
+    if type(pending) ~= "table" then
+        return false
+    end
+    if pending.JobId ~= game.JobId then
+        globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING = nil
+        return false
+    end
+    local startedAt = tonumber(pending.StartedAt)
+    if startedAt and os.clock() - startedAt > 30 then
+        globalEnvironment.__UNDERAP_NORMAL_HOP_PENDING = nil
+        return false
+    end
+    return true
+end
 
 --==================================================
 -- PURCHASE REMOTE
@@ -1759,268 +2144,762 @@ local function getServerLink()
     )
 end
 
--- BoothListings has changed shape between game updates, so accept common
--- field names and keep the webhook useful when optional metadata is absent.
-local function normalizeId(value)
-    local numericValue = tonumber(value)
-    return numericValue and tostring(numericValue) or tostring(value)
+
+-- Adapters agar helper booth dari underfix memakai objek yang sudah dimuat di jas.txt.
+local function _getBoothListings()
+    return BoothListings
 end
 
-local function getBoothPosition(instance)
-    if instance:IsA("Model") and instance.PrimaryPart then
-        return instance.PrimaryPart.Position
+local _boothOwnerNameCache = {}
+local function _f04D(userId)
+    local key = tostring(userId)
+    local cached = _boothOwnerNameCache[key]
+    if cached and os.clock() - cached.At < 1800 then
+        return cached.Name
     end
-
-    return nil
+    local info = getOwnerInfo(userId)
+    local name = info and (info.displayName or info.username) or tostring(userId)
+    _boothOwnerNameCache[key] = { Name = name, At = os.clock() }
+    return name
 end
 
-local function getSpawnPart()
-    local spawn = Workspace:FindFirstChild("SpawnLocation", true)
+--// BOOTH CLAIM + MAP LOCATION LOOKUP (ATAS/BAWAH + RING + STUDS)
+-- BoothListings menjadi sumber utama status claim. Posisi booth dicari secara
+-- best-effort dari Workspace agar orang yang masuk lewat link Discord tidak perlu script.
+local _boothLookupCache = {
+JobId = game.JobId,
+WorkspaceAt = 0,
+WorkspaceDescendants = nil,
+WorldByOwner = {},
+ClaimByRecord = {},
+SpawnReference = nil,
+MapCenterReference = nil,
+BoothLayoutAt = 0,
+BoothLayout = nil,
+}
 
-    if spawn and spawn:IsA("BasePart") then
-        return spawn
-    end
+local function _normalizeBoothText(value)
+local normalized = string.lower(tostring(value or ""))
+normalized = normalized:gsub("%s+", " ")
+normalized = normalized:gsub("^%s+", ""):gsub("%s+$", "")
+return normalized
+end
 
-    for _, instance in ipairs(Workspace:GetDescendants()) do
-        if instance:IsA("BasePart")
-            and string.find(string.lower(instance.Name), "spawn") then
-            return instance
+local function _getBoothWorkspaceDescendants()
+local now = os.clock()
+if _boothLookupCache.JobId ~= game.JobId then
+_boothLookupCache = {
+JobId = game.JobId,
+WorkspaceAt = 0,
+WorkspaceDescendants = nil,
+WorldByOwner = {},
+ClaimByRecord = {},
+SpawnReference = nil,
+MapCenterReference = nil,
+BoothLayoutAt = 0,
+BoothLayout = nil,
+}
+end
+
+if type(_boothLookupCache.WorkspaceDescendants) == "table"
+and now - (tonumber(_boothLookupCache.WorkspaceAt) or 0) < 15
+then
+return _boothLookupCache.WorkspaceDescendants
+end
+
+local ok, descendants = pcall(function()
+return Workspace:GetDescendants()
+end)
+if not ok or type(descendants) ~= "table" then
+return {}
+end
+
+_boothLookupCache.WorkspaceDescendants = descendants
+_boothLookupCache.WorkspaceAt = now
+_boothLookupCache.WorldByOwner = {}
+_boothLookupCache.SpawnReference = nil
+_boothLookupCache.MapCenterReference = nil
+_boothLookupCache.BoothLayoutAt = 0
+_boothLookupCache.BoothLayout = nil
+return descendants
+end
+
+local function _getBoothSpawnReference()
+if _boothLookupCache.SpawnReference
+and _boothLookupCache.SpawnReference.Parent
+then
+return _boothLookupCache.SpawnReference
+end
+
+for _, instance in ipairs(_getBoothWorkspaceDescendants()) do
+if instance:IsA("SpawnLocation") then
+_boothLookupCache.SpawnReference = instance
+return instance
+end
+end
+return nil
+end
+
+local function _getInstanceWorldPosition(instance)
+if not instance then return nil end
+
+if instance:IsA("BasePart") then
+return instance.Position
+end
+
+if instance:IsA("Model") then
+local ok, pivot = pcall(function()
+return instance:GetPivot()
+end)
+if ok and pivot then
+return pivot.Position
+end
+end
+
+local ok, part = pcall(function()
+return instance:FindFirstChildWhichIsA("BasePart", true)
+end)
+if ok and part then
+return part.Position
+end
+return nil
+end
+
+local function _isBoothLikeName(name)
+local normalized = _normalizeBoothText(name)
+return normalized:find("booth", 1, true)
+or normalized:find("stand", 1, true)
+or normalized:find("stall", 1, true)
+or normalized:find("plot", 1, true)
+or normalized:find("shop", 1, true)
+or normalized:find("kiosk", 1, true)
+or normalized:find("vendor", 1, true)
+end
+
+local function _findBoothContainer(instance)
+local current = instance
+local fallbackModel
+for _ = 1, 10 do
+if not current or current == Workspace then break end
+
+if current:IsA("Model") then
+local playerCharacter = Players:GetPlayerFromCharacter(current)
+if not playerCharacter and not fallbackModel then
+fallbackModel = current
+end
+end
+
+if _isBoothLikeName(current.Name) then
+local characterOwner = current:IsA("Model")
+and Players:GetPlayerFromCharacter(current)
+or nil
+if not characterOwner then
+return current
+end
+end
+current = current.Parent
+end
+return fallbackModel
+end
+
+local function _readBoothNumber(container)
+if not container then return nil end
+
+for _, attributeName in ipairs({
+"BoothId", "BoothID", "BoothNumber", "PlotId", "PlotID",
+"PlotNumber", "Slot", "SlotId", "SlotID", "Index", "Number",
+}) do
+local value = container:GetAttribute(attributeName)
+if value ~= nil and tostring(value) ~= "" then
+return tostring(value)
+end
+end
+
+local name = tostring(container.Name or "")
+local number = name:match("[Bb]ooth[%s_%-#]*(%d+)")
+or name:match("[Ss]tand[%s_%-#]*(%d+)")
+or name:match("[Pp]lot[%s_%-#]*(%d+)")
+or name:match("[Ss]lot[%s_%-#]*(%d+)")
+if number then return number end
+
+local checked = 0
+for _, descendant in ipairs(container:GetDescendants()) do
+checked += 1
+if checked > 100 then break end
+if descendant:IsA("TextLabel")
+or descendant:IsA("TextButton")
+or descendant:IsA("TextBox")
+then
+local textValue = tostring(descendant.Text or "")
+local textNumber = textValue:match("[Bb]ooth[%s_%-#]*(%d+)")
+or textValue:match("[Ss]tand[%s_%-#]*(%d+)")
+or textValue:match("[Pp]lot[%s_%-#]*(%d+)")
+if textNumber then
+return textNumber
+end
+end
+end
+return nil
+end
+
+local function _scoreBoothOwnerMatch(instance, ownerId, sellerName, displayName)
+local numericOwnerId = tonumber(ownerId)
+local ownerText = tostring(ownerId or "")
+local normalizedSeller = _normalizeBoothText(sellerName)
+local normalizedDisplay = _normalizeBoothText(displayName)
+local bestScore = 0
+
+local okAttributes, attributes = pcall(function()
+return instance:GetAttributes()
+end)
+if okAttributes and type(attributes) == "table" then
+for attributeName, attributeValue in pairs(attributes) do
+local normalizedAttributeName = _normalizeBoothText(attributeName)
+if normalizedAttributeName:find("owner", 1, true)
+or normalizedAttributeName:find("user", 1, true)
+or normalizedAttributeName:find("player", 1, true)
+or normalizedAttributeName:find("claim", 1, true)
+then
+if numericOwnerId and tonumber(attributeValue) == numericOwnerId then
+bestScore = math.max(bestScore, 160)
+else
+local normalizedValue = _normalizeBoothText(attributeValue)
+if normalizedSeller ~= "" and normalizedValue == normalizedSeller then
+bestScore = math.max(bestScore, 145)
+elseif normalizedDisplay ~= "" and normalizedValue == normalizedDisplay then
+bestScore = math.max(bestScore, 130)
+end
+end
+end
+end
+end
+
+if instance:IsA("ObjectValue") then
+local value = instance.Value
+if value and value:IsA("Player") and tonumber(value.UserId) == numericOwnerId then
+bestScore = math.max(bestScore, 170)
+end
+elseif instance:IsA("IntValue")
+or instance:IsA("NumberValue")
+or instance:IsA("StringValue")
+then
+local value = instance.Value
+if numericOwnerId and tonumber(value) == numericOwnerId then
+bestScore = math.max(bestScore, 150)
+else
+local normalizedValue = _normalizeBoothText(value)
+if normalizedSeller ~= "" and normalizedValue == normalizedSeller then
+bestScore = math.max(bestScore, 135)
+elseif normalizedDisplay ~= "" and normalizedValue == normalizedDisplay then
+bestScore = math.max(bestScore, 120)
+end
+end
+end
+
+if instance:IsA("TextLabel")
+or instance:IsA("TextButton")
+or instance:IsA("TextBox")
+then
+local normalizedText = _normalizeBoothText(instance.Text)
+if ownerText ~= "" and normalizedText == ownerText then
+bestScore = math.max(bestScore, 145)
+end
+if normalizedSeller ~= "" then
+if normalizedText == normalizedSeller
+or normalizedText == "@" .. normalizedSeller
+then
+bestScore = math.max(bestScore, 135)
+elseif normalizedText:find(normalizedSeller, 1, true) then
+bestScore = math.max(bestScore, 90)
+end
+end
+if normalizedDisplay ~= "" and normalizedText == normalizedDisplay then
+bestScore = math.max(bestScore, 110)
+end
+end
+
+local normalizedName = _normalizeBoothText(instance.Name)
+if normalizedSeller ~= "" and normalizedName == normalizedSeller then
+bestScore = math.max(bestScore, 100)
+elseif ownerText ~= "" and normalizedName == ownerText then
+bestScore = math.max(bestScore, 110)
+end
+
+return bestScore
+end
+
+local function _isUsableBoothContainer(container)
+if not container or container == Workspace then
+return false
+end
+
+-- Abaikan instance yang sudah dilepas dari Workspace (descendant cache bisa stale).
+local isInWorkspace = false
+pcall(function()
+    isInWorkspace = container:IsDescendantOf(Workspace)
+end)
+if not isInWorkspace then
+    return false
+end
+
+local normalizedName = _normalizeBoothText(container.Name)
+if normalizedName == "workspace"
+or normalizedName == "map"
+or normalizedName == "world"
+or normalizedName == "game"
+then
+return false
+end
+
+if container:IsA("Model") and Players:GetPlayerFromCharacter(container) then
+return false
+end
+
+return _getInstanceWorldPosition(container) ~= nil
+end
+
+local function _getMapCenterReference()
+if _boothLookupCache.MapCenterReference
+and _boothLookupCache.MapCenterReference.Parent
+then
+return _boothLookupCache.MapCenterReference
+end
+
+local best
+for _, instance in ipairs(_getBoothWorkspaceDescendants()) do
+local normalizedName = _normalizeBoothText(instance.Name)
+local score = 0
+
+if normalizedName == "index" then
+score = 200
+elseif normalizedName:find("index", 1, true) then
+score = 160
+elseif normalizedName == "center" or normalizedName == "centre" then
+score = 140
+elseif normalizedName:find("plaza center", 1, true)
+or normalizedName:find("plaza centre", 1, true)
+then
+score = 130
+elseif normalizedName == "middle" then
+score = 100
+end
+
+if score > 0 then
+local position = _getInstanceWorldPosition(instance)
+if position and (not best or score > best.Score) then
+best = {
+Instance = instance,
+Position = position,
+Score = score,
+}
+end
+end
+end
+
+if best then
+_boothLookupCache.MapCenterReference = best.Instance
+return best.Instance
+end
+
+return nil
+end
+
+local function _collectBoothLayout()
+local now = os.clock()
+local cached = _boothLookupCache.BoothLayout
+if type(cached) == "table"
+and now - (tonumber(_boothLookupCache.BoothLayoutAt) or 0) < 15
+then
+return cached
+end
+
+local positions = {}
+local seenContainers = setmetatable({}, { __mode = "k" })
+for _, instance in ipairs(_getBoothWorkspaceDescendants()) do
+if _isBoothLikeName(instance.Name) then
+local container = _findBoothContainer(instance)
+if _isUsableBoothContainer(container) and not seenContainers[container] then
+seenContainers[container] = true
+local position = _getInstanceWorldPosition(container)
+if position then
+table.insert(positions, position)
+end
+end
+end
+end
+
+local centerReference = _getMapCenterReference()
+local centerPosition = _getInstanceWorldPosition(centerReference)
+
+-- Fallback: rata-rata posisi semua booth biasanya berada dekat pusat arena.
+if not centerPosition and #positions >= 4 then
+local total = Vector3.zero
+for _, position in ipairs(positions) do
+total += position
+end
+centerPosition = total / #positions
+end
+
+local radii = {}
+if centerPosition then
+for _, position in ipairs(positions) do
+table.insert(radii, (position - centerPosition).Magnitude)
+end
+table.sort(radii)
+end
+
+local ringThreshold
+if #radii >= 6 then
+local bestGap = 0
+local bestIndex
+-- Abaikan gap paling ujung agar satu object nyasar tidak menentukan batas ring.
+local firstIndex = math.max(2, math.floor(#radii * 0.20))
+local lastIndex = math.min(#radii - 1, math.ceil(#radii * 0.80))
+for index = firstIndex, lastIndex do
+local gap = radii[index + 1] - radii[index]
+if gap > bestGap then
+bestGap = gap
+bestIndex = index
+end
+end
+if bestIndex and bestGap >= 4 then
+ringThreshold = (radii[bestIndex] + radii[bestIndex + 1]) / 2
+end
+end
+
+-- Fallback kedua: gunakan jarak pusat ke spawn sebagai skala arena.
+if not ringThreshold and centerPosition then
+local spawnReference = _getBoothSpawnReference()
+if spawnReference then
+local centerToSpawn = (spawnReference.Position - centerPosition).Magnitude
+if centerToSpawn > 0 then
+ringThreshold = centerToSpawn * 0.58
+end
+end
+end
+
+-- Fallback terakhir: median radius seluruh booth yang terlihat.
+if not ringThreshold and #radii > 0 then
+local middle = math.floor((#radii + 1) / 2)
+ringThreshold = radii[middle]
+end
+
+local layout = {
+CenterPosition = centerPosition,
+RingThreshold = ringThreshold,
+BoothPositions = positions,
+}
+_boothLookupCache.BoothLayout = layout
+_boothLookupCache.BoothLayoutAt = now
+return layout
+end
+
+local function _formatBoothMapPosition(position)
+local spawnReference = _getBoothSpawnReference()
+if not spawnReference or not position then
+return nil, nil, nil
+end
+
+-- Arah dibuat mengikuti tampilan map saat spawn:
+-- depan spawn = Atas, belakang spawn = Bawah.
+local relative = spawnReference.CFrame:PointToObjectSpace(position)
+local horizontal
+local vertical
+
+if math.abs(relative.X) >= 8 then
+horizontal = relative.X > 0 and "Kanan" or "Kiri"
+end
+if math.abs(relative.Z) >= 8 then
+vertical = relative.Z < 0 and "Atas" or "Bawah"
+end
+
+local mapDirection
+if vertical and horizontal then
+mapDirection = vertical .. "-" .. horizontal
+else
+mapDirection = vertical or horizontal or "Tengah"
+end
+
+local distance = math.floor((position - spawnReference.Position).Magnitude + 0.5)
+
+local ringName
+local layout = _collectBoothLayout()
+if layout.CenterPosition and tonumber(layout.RingThreshold) then
+local radius = (position - layout.CenterPosition).Magnitude
+ringName = radius <= layout.RingThreshold and "Ring Dalam" or "Ring Luar"
+end
+
+local offsetX = math.floor(relative.X + 0.5)
+local offsetZ = math.floor(relative.Z + 0.5)
+
+return mapDirection, distance, ringName, offsetX, offsetZ
+end
+
+local function _findSellerBoothWorld(ownerId, sellerName)
+local cacheKey = tostring(ownerId)
+local cached = _boothLookupCache.WorldByOwner[cacheKey]
+if type(cached) == "table"
+    and cached.Info
+    and os.clock() - (tonumber(cached.At) or 0) < 3
+then
+    return cached.Info
+end
+
+local displayName = _f04D(tonumber(ownerId))
+local best
+for _, instance in ipairs(_getBoothWorkspaceDescendants()) do
+    local score = _scoreBoothOwnerMatch(
+        instance,
+        ownerId,
+        sellerName,
+        displayName
+    )
+
+    if score > 0 then
+        local container = _findBoothContainer(instance)
+        -- Klaim hanya boleh diverifikasi dari container booth/stand/plot,
+        -- bukan Model umum yang kebetulan memuat nama seller.
+        if _isUsableBoothContainer(container)
+            and _isBoothLikeName(container.Name)
+        then
+            local position = _getInstanceWorldPosition(container)
+            if position then
+                score += 30
+
+                -- Tolak kecocokan lemah seperti username yang hanya muncul
+                -- sebagai bagian dari teks UI lain. Perlu identitas yang kuat.
+                if score >= 140 and (not best or score > best.Score) then
+                    best = {
+                        Container = container,
+                        Position = position,
+                        Score = score,
+                    }
+                end
+            end
         end
     end
-
-    return nil
 end
 
-local function getRelativeBoothLocation(spawn, position)
-    if not spawn or not position then
-        return nil
+local result
+if best then
+    local boothNumber = _readBoothNumber(best.Container)
+    local direction, distance, ringName, offsetX, offsetZ =
+        _formatBoothMapPosition(best.Position)
+    local parts = {}
+
+    -- Webhook location sengaja ringkas: ring, arah, dan jarak dari spawn.
+    if ringName then table.insert(parts, ringName) end
+    if direction then table.insert(parts, direction) end
+    if distance then
+        table.insert(parts, tostring(distance) .. " studs dari spawn")
     end
 
-    -- Posisi booth relatif terhadap spawn
-    local offset = spawn.CFrame:PointToObjectSpace(position)
+    result = {
+        Found = true,
+        VerifiedOwnerMatch = true,
+        Location = #parts > 0
+            and table.concat(parts, " • ")
+            or "Lokasi booth tidak terdeteksi",
+        Distance = distance,
+        Direction = direction,
+        Ring = ringName,
+        BoothNumber = boothNumber,
+        OffsetX = offsetX,
+        OffsetZ = offsetZ,
+        WorldX = best.Position.X,
+        WorldY = best.Position.Y,
+        WorldZ = best.Position.Z,
+        MatchScore = best.Score,
+    }
+else
+    result = {
+        Found = false,
+        VerifiedOwnerMatch = false,
+        Location = "Lokasi booth tidak terdeteksi",
+        Distance = nil,
+        Direction = nil,
+        Ring = nil,
+        BoothNumber = nil,
+        OffsetX = nil,
+        OffsetZ = nil,
+        WorldX = nil,
+        WorldY = nil,
+        WorldZ = nil,
+        MatchScore = 0,
+    }
+end
 
-    -- Jarak booth dari spawn
-    local distance = (position - spawn.Position).Magnitude
+_boothLookupCache.WorldByOwner[cacheKey] = {
+    At = os.clock(),
+    Info = result,
+}
+return result
+end
 
-    --==================================================
-    -- RING / AREA
-    --==================================================
+local function _findOwnerBoothTable(snapshot, ownerId)
+if type(snapshot) ~= "table" then return nil end
+return snapshot[ownerId]
+or snapshot[tostring(ownerId)]
+or snapshot[tonumber(ownerId)]
+end
 
-    -- Ring Dalam = area tengah saja
-    -- Ring Luar  = area setelah ring tengah,
-    -- termasuk area belakang karpet merah.
-    --
-    -- Kalau ternyata batasnya sedikit terlalu besar/kecil,
-    -- cukup ubah angka ini.
-    local INNER_RADIUS = 65
+local function _isSameBoothListing(listing, record)
+if type(listing) ~= "table" then return false end
+if record.ItemType and tostring(listing.Type) ~= tostring(record.ItemType) then
+return false
+end
+if record.RawItemName
+and tostring(listing.ItemName) ~= tostring(record.RawItemName)
+then
+return false
+end
+if tonumber(record.ItemPrice)
+and tonumber(listing.Price) ~= tonumber(record.ItemPrice)
+then
+return false
+end
+return true
+end
 
-    local ring
+local function _getSellerBoothInfo(record, sellerName)
+local recordCacheKey = table.concat({
+tostring(game.JobId),
+tostring(record.OwnerId),
+tostring(record.ItemType),
+tostring(record.RawItemName),
+tostring(record.ItemPrice),
+}, "|")
+local cached = _boothLookupCache.ClaimByRecord[recordCacheKey]
+if cached and os.clock() - cached.At < 1.5 then
+return cached.Info
+end
 
-    if distance <= INNER_RADIUS then
-        ring = "Dalam"
-    else
-        ring = "Luar"
+-- Entry BoothListings saja tidak cukup untuk menyatakan booth diklaim:
+-- data listing dapat tertinggal saat booth sudah dilepas. Status Claimed
+-- harus didukung oleh container booth fisik dengan owner yang cocok kuat.
+local claimed = false
+local listingActive = false
+local ownerEntryExists = false
+local snapshotRead = false
+local statusText = "No"
+
+local boothListings = _getBoothListings()
+if boothListings then
+    local ok, snapshot = pcall(function()
+        return boothListings:Get()
+    end)
+
+    if ok and type(snapshot) == "table" then
+        snapshotRead = true
+        local booth = _findOwnerBoothTable(snapshot, record.OwnerId)
+        ownerEntryExists = type(booth) == "table"
+
+        if ownerEntryExists then
+            for _, listing in pairs(booth) do
+                if _isSameBoothListing(listing, record) then
+                    listingActive = true
+                    break
+                end
+            end
+        end
     end
+end
 
-    --==================================================
-    -- DIRECTION
-    --==================================================
+local worldInfo = {
+    Found = false,
+    VerifiedOwnerMatch = false,
+    Location = "Booth belum di-claim",
+    Distance = nil,
+    Direction = nil,
+    Ring = nil,
+}
 
-    -- Berdasarkan posisi map:
-    --
-    --          ATAS
-    --     ATAS KIRI | ATAS KANAN
-    --          SPAWN
-    --       KIRI | KANAN
-    --     BAWAH KIRI | BAWAH KANAN
-    --          BAWAH
-    --
-    -- X:
-    -- + = kanan
-    -- - = kiri
-    --
-    -- Z:
-    -- - = atas / depan
-    -- + = bawah / belakang
+if snapshotRead and ownerEntryExists then
+    worldInfo = _findSellerBoothWorld(record.OwnerId, sellerName)
+end
 
-    local x = offset.X
-    local z = offset.Z
+claimed = snapshotRead
+    and ownerEntryExists
+    and worldInfo.VerifiedOwnerMatch == true
+statusText = claimed and "Yes" or "No"
 
-    -- 0°  = kanan
-    -- 90° = atas
-    -- 180° = kiri
-    -- 270° = bawah
-    local angle = math.deg(math.atan2(-z, x))
-
-    if angle < 0 then
-        angle += 360
-    end
-
-    local direction
-
-    --==================================================
-    -- 8 DIRECTIONS
-    --==================================================
-
-    if angle >= 337.5 or angle < 22.5 then
-
-        direction = "Kanan"
-
-    elseif angle >= 22.5 and angle < 67.5 then
-
-        direction = "Atas Kanan"
-
-    elseif angle >= 67.5 and angle < 112.5 then
-
-        direction = "Atas"
-
-    elseif angle >= 112.5 and angle < 157.5 then
-
-        direction = "Atas Kiri"
-
-    elseif angle >= 157.5 and angle < 202.5 then
-
-        direction = "Kiri"
-
-    elseif angle >= 202.5 and angle < 247.5 then
-
-        direction = "Bawah Kiri"
-
-    elseif angle >= 247.5 and angle < 292.5 then
-
-        direction = "Bawah"
-
-    else
-
-        direction = "Bawah Kanan"
-    end
-
-    --==================================================
-    -- FINAL LOCATION
-    --==================================================
-
-    return string.format(
-        "%s • %s • %.0f studs",
-        ring,
-        direction,
-        distance
+if DEBUG then
+    print(
+        "[BOOTH CLAIM]",
+        "owner =", tostring(record.OwnerId),
+        "listing entry =", ownerEntryExists,
+        "world owner verified =", worldInfo.VerifiedOwnerMatch == true,
+        "match score =", tostring(worldInfo.MatchScore or 0),
+        "status =", statusText
     )
 end
 
-local function buildBoothIndex()
-
-    local boothsByOwnerId = {}
-    local spawn = getSpawnPart()
-
-    for _, booth in ipairs(
-        CollectionService:GetTagged("TradeBoothStand")
-    ) do
-
-        local ownerId =
-            booth:GetAttribute("Owner")
-
-        local position =
-            getBoothPosition(booth)
-
-        local location =
-            getRelativeBoothLocation(
-                spawn,
-                position
-            )
-
-        if location then
-            location =
-                booth.Name
-                .. " • "
-                .. location
-        else
-            location =
-                booth.Name
-        end
-
-        if DEBUG then
-
-            print(
-                "================================"
-            )
-
-            print(
-                "[BOOTH DEBUG]",
-                booth:GetFullName()
-            )
-
-            print(
-                "Owner:",
-                tostring(ownerId)
-            )
-
-            print(
-                "Attributes:"
-            )
-
-            for attributeName, attributeValue
-                in pairs(booth:GetAttributes()) do
-
-                print(
-                    "   ",
-                    attributeName,
-                    "=",
-                    tostring(attributeValue)
-                )
-            end
-
-            print(
-                "================================"
-            )
-        end
-
-        if ownerId ~= nil then
-
-            boothsByOwnerId[normalizeId(ownerId)] = {
-    location = location,
-    position = position,
-    booth = booth,
-    ownerId = ownerId,
-}
-
-        end
-    end
-
-    return boothsByOwnerId
+if not claimed then
+    -- Jangan tampilkan lokasi hasil pencocokan lemah/stale saat tidak terverifikasi.
+    worldInfo = {
+        Found = false,
+        VerifiedOwnerMatch = false,
+        Location = "Booth belum di-claim",
+        Distance = nil,
+        Direction = nil,
+        Ring = nil,
+    }
 end
 
-local function getBoothMetadata(
-    ownerId,
-    listing,
-    boothsByOwnerId
-)
-    local indexedBooth =
-        boothsByOwnerId
-        and boothsByOwnerId[
-            normalizeId(ownerId)
-        ]
+local info = {
+Claimed = claimed,
+ListingActive = listingActive,
+Status = statusText,
+Location = worldInfo.Location,
+LocationFound = worldInfo.Found,
+BoothNumber = worldInfo.BoothNumber,
+Distance = worldInfo.Distance,
+Direction = worldInfo.Direction,
+Ring = worldInfo.Ring,
+OffsetX = worldInfo.OffsetX,
+OffsetZ = worldInfo.OffsetZ,
+WorldX = worldInfo.WorldX,
+WorldY = worldInfo.WorldY,
+WorldZ = worldInfo.WorldZ,
+}
+_boothLookupCache.ClaimByRecord[recordCacheKey] = {
+At = os.clock(),
+Info = info,
+}
+return info
+end
 
-    local location =
-        indexedBooth
-        and indexedBooth.location
+-- Interface ini sengaja mempertahankan bentuk return yang dipakai inspectListing.
+local function buildBoothIndex()
+    return {}
+end
 
-    if not location
-        and typeof(listing) == "table" then
+local function getBoothMetadata(ownerId, listing, _boothsByOwnerId)
+    local itemData = type(listing) == "table" and listing.Item or nil
+    local rawName = type(listing) == "table" and (
+        listing.ItemName or listing.itemName or listing.Name
+        or (type(itemData) == "table" and (itemData.Name or itemData.ItemName))
+    ) or nil
 
-        location =
-            listing.BoothLocation
-            or listing.Location
-    end
+    local record = {
+        OwnerId = ownerId,
+        ItemType = type(listing) == "table" and (
+            listing.ItemType or listing.itemType or listing.Type or listing.type
+        ) or nil,
+        RawItemName = rawName,
+        ItemPrice = type(listing) == "table" and (listing.Price or listing.price) or nil,
+    }
 
-    if not location
-        or tostring(location) == "" then
-
-        location = "Lokasi tidak tersedia"
-    end
+    local boothInfo = _getSellerBoothInfo(
+        record,
+        _f04D(ownerId)
+    )
 
     return {
-        claimed = indexedBooth ~= nil,
-        location = tostring(location),
+        claimed = boothInfo and boothInfo.Claimed == true or false,
+        listingActive = boothInfo and boothInfo.ListingActive == true or false,
+        location = boothInfo and boothInfo.Location or "Lokasi booth tidak tersedia",
+        locationFound = boothInfo and boothInfo.LocationFound == true or false,
     }
 end
 
@@ -2050,45 +2929,96 @@ end
 -- LOAD BOOTH DATA
 --==================================================
 
+local function getListingSnapshotSignature(data)
+    local signatures = {}
+
+    if typeof(data) ~= "table" then
+        return ""
+    end
+
+    for ownerId, listings in pairs(data) do
+        if typeof(listings) == "table" then
+            for listingId, listing in pairs(listings) do
+                local itemKey = typeof(listing) == "table"
+                    and (listing.ItemKey or listing.itemKey or listing.Key or listing.key)
+                    or ""
+                local itemType = typeof(listing) == "table"
+                    and (listing.ItemType or listing.itemType or listing.Type or listing.type)
+                    or ""
+                local itemPrice = typeof(listing) == "table"
+                    and (listing.Price or listing.price)
+                    or ""
+                local itemName = typeof(listing) == "table"
+                    and (listing.ItemName or listing.itemName or listing.Name)
+                    or ""
+
+                table.insert(signatures, table.concat({
+                    tostring(ownerId),
+                    tostring(listingId),
+                    tostring(itemKey),
+                    tostring(itemType),
+                    tostring(itemPrice),
+                    tostring(itemName),
+                }, "\31"))
+            end
+        end
+    end
+
+    table.sort(signatures)
+    return table.concat(signatures, "\30")
+end
+
 local function getLoadedBoothData()
     task.wait(BOOTH_LOAD_DELAY_SECONDS)
 
-    local deadline =
-        os.clock()
-        + BOOTH_LOAD_TIMEOUT_SECONDS
-
+    local deadline = os.clock() + BOOTH_LOAD_TIMEOUT_SECONDS
     local lastData
+    local bestData
+    local bestCount = -1
+    local previousSignature
+    local stableReads = 0
 
     repeat
-        local success, data =
-            pcall(function()
-                return BoothListings:Get({})
-            end)
+        local success, data = pcall(function()
+            return BoothListings:Get({})
+        end)
 
-        if success
-            and typeof(data) == "table" then
-
+        if success and typeof(data) == "table" then
             lastData = data
+            local currentCount = countListings(data)
 
-            if countListings(data) > 0 then
-                return data
+            if currentCount >= bestCount then
+                bestCount = currentCount
+                bestData = data
             end
 
-        elseif not success
-            and DEBUG then
+            local signature = getListingSnapshotSignature(data)
+            if signature == previousSignature then
+                stableReads += 1
+            else
+                stableReads = 1
+                previousSignature = signature
+            end
 
-            warn(
-                "[Scanner] Booth data belum siap:",
-                data
-            )
+            if currentCount > 0 and stableReads >= BOOTH_LOAD_STABLE_READS then
+                return data, currentCount, true
+            end
+        elseif not success and DEBUG then
+            warn("[Scanner] Booth data belum siap:", data)
         end
 
-        task.wait(1)
-
+        task.wait(BOOTH_LOAD_POLL_SECONDS)
     until os.clock() >= deadline
 
-    return lastData
+    -- Bila jumlah listing masih berubah sampai timeout, pilih snapshot terbesar
+    -- yang sempat diterima agar listing yang terlambat direplikasi tidak mudah hilang.
+    if bestData then
+        return bestData, bestCount, false
+    end
+
+    return lastData, countListings(lastData), false
 end
+
 
 --==================================================
 -- EMOTE DISPLAY NAME
@@ -2178,6 +3108,52 @@ local function assetIdFromString(value)
     return id
 end
 
+
+-- Icon utama mengikuti underfix.lua: baca ItemInfo[itemType][itemName].Icon,
+-- lalu ubah asset id menjadi URL thumbnail Roblox untuk Discord.
+local function getItemInfoIconAssetId(itemType, itemName, itemKey)
+    if type(ItemInfo) ~= "table" or not itemType then return nil end
+
+    local itemTable = ItemInfo[itemType]
+    if type(itemTable) ~= "table" then
+        local wantedType = string.lower(tostring(itemType))
+        for typeName, entries in pairs(ItemInfo) do
+            if string.lower(tostring(typeName)) == wantedType and type(entries) == "table" then
+                itemTable = entries
+                break
+            end
+        end
+    end
+    if type(itemTable) ~= "table" then return nil end
+
+    local info = itemName and itemTable[itemName] or nil
+    if type(info) ~= "table" and type(itemKey) == "string" then
+        info = itemTable[itemKey]
+    end
+
+    if type(info) ~= "table" and itemName then
+        local wantedName = string.lower(tostring(itemName))
+        wantedName = wantedName:gsub("%s*%(finisher%)$", ""):gsub("%s*%(mount%)$", "")
+        for entryName, entryInfo in pairs(itemTable) do
+            if type(entryInfo) == "table" then
+                local candidateName = string.lower(tostring(entryInfo.Name or entryName))
+                candidateName = candidateName:gsub("%s*%(finisher%)$", ""):gsub("%s*%(mount%)$", "")
+                if candidateName == wantedName then
+                    info = entryInfo
+                    break
+                end
+            end
+        end
+    end
+
+    if type(info) ~= "table" then return nil end
+    local icon = info.Icon
+    if type(icon) == "number" then
+        return tostring(math.floor(icon))
+    end
+    return assetIdFromString(tostring(icon or ""))
+end
+
 local function getAssetThumbnailUrl(assetId)
     if not assetId or not REQUEST then
         return nil
@@ -2240,7 +3216,7 @@ local function getAssetThumbnailUrl(assetId)
     return nil
 end
 
-local function getItemImageUrl(itemType, itemKey)
+local function getItemImageUrl(itemType, itemKey, itemName)
 
     if not itemType or not itemKey then
         return nil
@@ -2253,6 +3229,15 @@ local function getItemImageUrl(itemType, itemKey)
 
     if SwordImageCache[cacheKey] ~= nil then
         return SwordImageCache[cacheKey]
+    end
+
+    local iconAssetId = getItemInfoIconAssetId(itemType, itemName, itemKey)
+    if iconAssetId then
+        local iconUrl = getAssetThumbnailUrl(iconAssetId)
+        if iconUrl then
+            SwordImageCache[cacheKey] = iconUrl
+            return iconUrl
+        end
     end
 
     local collections = {
@@ -2532,21 +3517,697 @@ local function normalizeItemName(itemName)
     )
 end
 
-local function isBoosted(itemType, itemName)
-    if not itemType or not itemName then
-        return false
-    end
 
-    local normalizedItemName = normalizeItemName(itemName)
+--==================================================
+-- DYNAMIC BOOST REGISTRY + RAP HISTORY DETECTOR
+--==================================================
+local DYNAMIC_BOOST_REGISTRY_FILE = DYNAMIC_BOOST_CONFIG.RegistryFile
+local dynamicBoostEnvironment = globalEnvironment
 
-    for boostedItemName in pairs(BOOSTED_ITEMS) do
-        if normalizeItemName(boostedItemName) == normalizedItemName then
-            return true
+local DynamicBoostHistoryCache = dynamicBoostEnvironment.__UNDERAP_BOOST_HISTORY_CACHE
+if type(DynamicBoostHistoryCache) ~= "table" then
+    DynamicBoostHistoryCache = {}
+    dynamicBoostEnvironment.__UNDERAP_BOOST_HISTORY_CACHE = DynamicBoostHistoryCache
+end
+
+local DynamicBoostRegistry = dynamicBoostEnvironment.__UNDERAP_BOOST_REGISTRY
+if type(DynamicBoostRegistry) ~= "table" then
+    DynamicBoostRegistry = {}
+end
+
+local function normalizeBoostName(name)
+    local value = string.lower(tostring(name or "Unknown"))
+    value = value:gsub("%s+", " ")
+    return value:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function normalizeBoostBaseName(name)
+    local value = normalizeBoostName(name)
+    value = value:gsub("%s*%(finisher%)$", "")
+    value = value:gsub("%s+finisher$", "")
+    value = value:gsub("%s*%(mount%)$", "")
+    return value
+end
+
+local function hasBoostVariant(name)
+    return normalizeBoostName(name) ~= normalizeBoostBaseName(name)
+end
+
+local function getBoostRegistryKey(itemType, itemName)
+    return string.lower(tostring(itemType or "Unknown")) .. ":" .. normalizeBoostName(itemName)
+end
+
+local function matchesBoostConfig(configList, itemType, rawName, displayName)
+    if type(configList) ~= "table" then return false end
+
+    local normalizedType = string.lower(tostring(itemType or "Unknown"))
+    local exactNames = {}
+    local baseNames = {}
+    for _, candidate in pairs({ displayName, rawName }) do
+        if candidate ~= nil then
+            exactNames[normalizeBoostName(candidate)] = true
+            baseNames[normalizeBoostBaseName(candidate)] = true
         end
     end
 
+    for configuredName, enabled in pairs(configList) do
+        if enabled then
+            local configuredText = tostring(configuredName)
+            local configuredType, configuredItemName = configuredText:match("^([^:]+):(.*)$")
+            local nameToCheck = configuredItemName or configuredText
+            local typeMatches = configuredType == nil
+                or string.lower(tostring(configuredType)) == normalizedType
+
+            if typeMatches and nameToCheck ~= "" then
+                if hasBoostVariant(nameToCheck) then
+                    if exactNames[normalizeBoostName(nameToCheck)] then return true end
+                elseif baseNames[normalizeBoostBaseName(nameToCheck)] then
+                    return true
+                end
+            end
+        end
+    end
     return false
 end
+
+local function isBoostWhitelisted(itemType, rawName, displayName)
+    return matchesBoostConfig(DYNAMIC_BOOST_CONFIG.Whitelist, itemType, rawName, displayName)
+end
+
+local function isForceBoost(itemType, rawName, displayName)
+    return matchesBoostConfig(DYNAMIC_BOOST_CONFIG.ForceBoost, itemType, rawName, displayName)
+end
+
+local function normalizeDynamicHistory(rawHistory)
+    local grouped = {}
+    if type(rawHistory) ~= "table" then return {} end
+
+    for _, entry in pairs(rawHistory) do
+        if type(entry) == "table" then
+            local rap = tonumber(entry.RAP)
+            local sales = tonumber(entry.Count) or 0
+            local date = entry.Date
+            local timestamp
+
+            if typeof(date) == "DateTime" then
+                local utc = date:ToUniversalTime()
+                timestamp = DateTime.fromUniversalTime(utc.Year, utc.Month, utc.Day).UnixTimestamp
+            elseif type(date) == "number" then
+                local utc = DateTime.fromUnixTimestamp(date):ToUniversalTime()
+                timestamp = DateTime.fromUniversalTime(utc.Year, utc.Month, utc.Day).UnixTimestamp
+            elseif type(date) == "table" and tonumber(date.UnixTimestamp) then
+                local utc = DateTime.fromUnixTimestamp(tonumber(date.UnixTimestamp)):ToUniversalTime()
+                timestamp = DateTime.fromUniversalTime(utc.Year, utc.Month, utc.Day).UnixTimestamp
+            end
+
+            if rap and rap > 0 and timestamp then
+                local day = grouped[timestamp]
+                if not day then
+                    day = { RAPTotal = 0, Entries = 0, Count = 0 }
+                    grouped[timestamp] = day
+                end
+                day.RAPTotal += rap
+                day.Entries += 1
+                day.Count += sales
+            end
+        end
+    end
+
+    local daily = {}
+    for timestamp, day in pairs(grouped) do
+        table.insert(daily, {
+            Timestamp = timestamp,
+            RAP = day.RAPTotal / math.max(day.Entries, 1),
+            Count = day.Count,
+        })
+    end
+    table.sort(daily, function(a, b) return a.Timestamp < b.Timestamp end)
+    return daily
+end
+
+local function copyIgnoreAttributesPreservingVariants(sourceIgnore)
+    if type(sourceIgnore) ~= "table" then return nil end
+    local copied = {}
+    for key, value in pairs(sourceIgnore) do
+        if type(key) == "number" then
+            local name = string.lower(tostring(value or ""))
+            if name ~= "finisher" and name ~= "accessory" then
+                table.insert(copied, value)
+            end
+        else
+            local name = string.lower(tostring(key))
+            if name ~= "finisher" and name ~= "accessory" then
+                copied[key] = value
+            end
+        end
+    end
+    return copied
+end
+
+local function encodeDynamicItemKey(itemKey)
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(itemKey)
+    end)
+    return ok and encoded or tostring(itemKey)
+end
+
+local function buildDynamicHistoryKeys(itemType, itemData, fallbackKey)
+    local keys = {}
+    local seen = {}
+
+    local function addKey(itemKey)
+        if itemKey == nil then return end
+        local encoded = encodeDynamicItemKey(itemKey)
+        if not seen[encoded] then
+            seen[encoded] = true
+            table.insert(keys, itemKey)
+        end
+    end
+
+    local isVariant = type(itemData) == "table"
+        and (itemData.Finisher == true or itemData.Accessory == true)
+
+    if type(itemData) == "table" and Inventory then
+        local variantIgnore = copyIgnoreAttributesPreservingVariants(
+            RAPController and RAPController._IGNORE_ATTRIBUTES
+        )
+        if variantIgnore then
+            local ok, key = pcall(function()
+                return Inventory:ItemToKey(itemType, itemData, variantIgnore)
+            end)
+            if ok then addKey(key) end
+        end
+
+        local fullOk, fullKey = pcall(function()
+            return Inventory:ItemToKey(itemType, itemData)
+        end)
+        if fullOk then addKey(fullKey) end
+
+        if not isVariant then
+            local oldOk, oldKey = pcall(function()
+                return Inventory:ItemToKey(
+                    itemType,
+                    itemData,
+                    RAPController and RAPController._IGNORE_ATTRIBUTES
+                )
+            end)
+            if oldOk then addKey(oldKey) end
+        end
+    end
+
+    addKey(fallbackKey)
+    if #keys == 0 and type(itemData) == "table" then
+        local ok, key = pcall(function()
+            return getFilteredItemKey(itemType, itemData)
+        end)
+        if ok then addKey(key) end
+    end
+
+    return keys
+end
+
+local function getDynamicBoostHistory(itemType, itemData, fallbackKey)
+    if not RAPHistoryRequest then
+        return nil, "RequestRAPHistory tidak ditemukan"
+    end
+
+    local itemKeys = buildDynamicHistoryKeys(itemType, itemData, fallbackKey)
+    if #itemKeys == 0 then
+        return nil, "Tidak bisa membuat ItemKey untuk RAP history"
+    end
+
+    local days = math.max(tonumber(DYNAMIC_BOOST_CONFIG.HistoryDays) or 30, 7)
+    local cacheTTL = math.max(tonumber(DYNAMIC_BOOST_CONFIG.CacheTTL) or 0, 0)
+    local endDate = DateTime.now()
+    local startDate = DateTime.fromUnixTimestamp(endDate.UnixTimestamp - days * 86400)
+    local lastError = "RAP history tidak tersedia"
+
+    for _, itemKey in ipairs(itemKeys) do
+        local cacheKey = "dynamic-boost-v2:" .. tostring(itemType) .. ":"
+            .. encodeDynamicItemKey(itemKey) .. ":" .. tostring(days)
+        local cached = DynamicBoostHistoryCache[cacheKey]
+        if type(cached) == "table"
+            and type(cached.history) == "table"
+            and os.clock() - (tonumber(cached.at) or 0) < cacheTTL then
+            return cached.history
+        end
+
+        local callOk, serverOk, rawHistory
+        for attempt = 1, 2 do
+            callOk, serverOk, rawHistory = pcall(function()
+                return RAPHistoryRequest:InvokeServer(itemType, itemKey, startDate, endDate)
+            end)
+            if callOk and serverOk and type(rawHistory) == "table" then break end
+            if attempt < 2 then task.wait(0.15) end
+        end
+
+        if callOk and serverOk and type(rawHistory) == "table" then
+            local history = normalizeDynamicHistory(rawHistory)
+            DynamicBoostHistoryCache[cacheKey] = {
+                history = history,
+                at = os.clock(),
+            }
+            return history
+        end
+
+        lastError = not callOk and tostring(serverOk)
+            or "Server tidak mengembalikan RAP history"
+    end
+
+    return nil, lastError
+end
+
+local function median(values)
+    if #values == 0 then return 0 end
+    local sorted = table.clone(values)
+    table.sort(sorted)
+    local middle = math.floor(#sorted / 2)
+    if #sorted % 2 == 0 then
+        return (sorted[middle] + sorted[middle + 1]) / 2
+    end
+    return sorted[middle + 1]
+end
+
+local function analyzeDynamicBoost(history, currentRAP)
+    if type(history) ~= "table" or #history == 0 then
+        return false, 0, "History RAP kosong", nil
+    end
+
+    local recentDays = math.max(tonumber(DYNAMIC_BOOST_CONFIG.RecentDays) or 7, 1)
+    local minimumStableDays = math.max(
+        tonumber(DYNAMIC_BOOST_CONFIG.MinimumStableDays) or 5,
+        2
+    )
+    local nowUTC = DateTime.now():ToUniversalTime()
+    local today = DateTime.fromUniversalTime(nowUTC.Year, nowUTC.Month, nowUTC.Day).UnixTimestamp
+    local recentStart = today - (recentDays - 1) * 86400
+
+    local recentEntries = {}
+    local baselineValues = {}
+    for _, entry in ipairs(history) do
+        local timestamp = tonumber(entry.Timestamp)
+        local rap = tonumber(entry.RAP) or 0
+        if timestamp and rap > 0 then
+            if timestamp >= recentStart then
+                table.insert(recentEntries, {
+                    Timestamp = timestamp,
+                    RAP = rap,
+                    Count = tonumber(entry.Count) or 0,
+                })
+            else
+                table.insert(baselineValues, rap)
+            end
+        end
+    end
+    table.sort(recentEntries, function(a, b) return a.Timestamp < b.Timestamp end)
+
+    local liveRAP = tonumber(currentRAP) or 0
+    local recentValues = {}
+    local recentSales = 0
+    for _, entry in ipairs(recentEntries) do
+        table.insert(recentValues, tonumber(entry.RAP) or 0)
+        recentSales += tonumber(entry.Count) or 0
+    end
+
+    local historySpanDays = 0
+    if #history > 0 then
+        local firstTimestamp = tonumber(history[1].Timestamp) or today
+        local lastTimestamp = tonumber(history[#history].Timestamp) or today
+        historySpanDays = math.max(1, math.floor((lastTimestamp - firstTimestamp) / 86400) + 1)
+    end
+
+    local recentSpanDays = 0
+    if #recentEntries > 0 then
+        recentSpanDays = math.max(
+            1,
+            math.floor((recentEntries[#recentEntries].Timestamp - recentEntries[1].Timestamp) / 86400) + 1
+        )
+    end
+
+    local isNewItem = historySpanDays <= (tonumber(DYNAMIC_BOOST_CONFIG.NewItemWindowDays) or 10)
+
+    if #recentValues < minimumStableDays then
+        local baseline = median(baselineValues)
+        local recentMedian = median(recentValues)
+        local minimum = math.huge
+        local peak = liveRAP
+        for _, rap in ipairs(recentValues) do
+            minimum = math.min(minimum, rap)
+            peak = math.max(peak, rap)
+        end
+        if minimum == math.huge then minimum = 0 end
+        local reference = baseline > 0 and baseline or minimum
+        local boostPercent = reference > 0
+            and math.max(0, ((peak - reference) / reference) * 100)
+            or 0
+        local reason = string.format(
+            "Item baru/belum stabil: hanya %d titik RAP dalam %d hari terakhir",
+            #recentValues,
+            recentDays
+        )
+        return true, math.floor(boostPercent + 0.5), reason, {
+            BaselineRAP = math.floor(reference),
+            RecentRAP = math.floor(recentMedian),
+            PeakRAP = math.floor(peak),
+            BoostPercent = math.floor(boostPercent + 0.5),
+            RecentSales = recentSales,
+            HistorySpanDays = historySpanDays,
+            RecentPoints = #recentValues,
+            RecentSpanDays = recentSpanDays,
+            Stable = false,
+            IsNewItem = isNewItem,
+            History = history,
+        }
+    end
+
+    local baselineRAP = median(baselineValues)
+    local recentRAP = median(recentValues)
+    if baselineRAP <= 0 then baselineRAP = recentRAP end
+
+    local minimumRAP = math.huge
+    local maximumRAP = 0
+    for _, rap in ipairs(recentValues) do
+        minimumRAP = math.min(minimumRAP, rap)
+        maximumRAP = math.max(maximumRAP, rap)
+    end
+    if minimumRAP == math.huge then minimumRAP = 0 end
+
+    local referenceRAP = #baselineValues > 0 and baselineRAP or minimumRAP
+    local peakRAP = math.max(maximumRAP, liveRAP)
+    local boostPercent = referenceRAP > 0
+        and math.max(0, ((peakRAP - referenceRAP) / referenceRAP) * 100)
+        or 0
+
+    local rangeRatio = recentRAP > 0 and ((maximumRAP - minimumRAP) / recentRAP) or 0
+    local totalChangeRatio = recentValues[1] > 0
+        and ((recentValues[#recentValues] - recentValues[1]) / recentValues[1])
+        or 0
+
+    local downMoves = 0
+    local meaningfulMoves = 0
+    local absoluteMoveTotal = 0
+    local maxSingleMove = 0
+    for index = 2, #recentValues do
+        local previous = recentValues[index - 1]
+        local current = recentValues[index]
+        if previous > 0 then
+            local move = (current - previous) / previous
+            local absoluteMove = math.abs(move)
+            absoluteMoveTotal += absoluteMove
+            maxSingleMove = math.max(maxSingleMove, absoluteMove)
+            if absoluteMove >= 0.02 then
+                meaningfulMoves += 1
+                if move < 0 then downMoves += 1 end
+            end
+        end
+    end
+
+    local transitionCount = math.max(#recentValues - 1, 1)
+    local averageMove = absoluteMoveTotal / transitionCount
+    local downShare = meaningfulMoves > 0 and (downMoves / meaningfulMoves) or 0
+
+    local stableRangeLimit = (tonumber(DYNAMIC_BOOST_CONFIG.StableRangePercent) or 15) / 100
+    local stableAverageMoveLimit = (tonumber(DYNAMIC_BOOST_CONFIG.StableAverageMovePercent) or 8) / 100
+    local stableDriftLimit = (tonumber(DYNAMIC_BOOST_CONFIG.StableDriftPercent) or 10) / 100
+    local declineLimit = (tonumber(DYNAMIC_BOOST_CONFIG.DeclinePercent) or 10) / 100
+    local declineMoveShare = tonumber(DYNAMIC_BOOST_CONFIG.DeclineMoveShare) or 0.60
+    local unstableRangeLimit = (tonumber(DYNAMIC_BOOST_CONFIG.UnstableRangePercent) or 25) / 100
+    local unstableAverageMoveLimit = (tonumber(DYNAMIC_BOOST_CONFIG.UnstableAverageMovePercent) or 12) / 100
+    local unstableSingleMoveLimit = (tonumber(DYNAMIC_BOOST_CONFIG.UnstableSingleMovePercent) or 20) / 100
+
+    local stable = rangeRatio <= stableRangeLimit
+        and averageMove <= stableAverageMoveLimit
+        and math.abs(totalChangeRatio) <= stableDriftLimit
+    local declining = totalChangeRatio <= -declineLimit and downShare >= declineMoveShare
+    local unstable = rangeRatio >= unstableRangeLimit
+        or averageMove >= unstableAverageMoveLimit
+        or maxSingleMove >= unstableSingleMoveLimit
+
+    local boosted
+    if stable then
+        boosted = false
+    elseif isNewItem then
+        boosted = true
+    else
+        boosted = declining or unstable
+    end
+
+    local reason
+    if stable then
+        reason = string.format(
+            "RAP stabil: rentang %.1f%%, rata-rata perubahan %.1f%%, drift %.1f%%",
+            rangeRatio * 100,
+            averageMove * 100,
+            totalChangeRatio * 100
+        )
+    else
+        local reasons = {}
+        if isNewItem then
+            table.insert(reasons, string.format("Item baru: history sekitar %d hari", historySpanDays))
+        end
+        if declining then
+            table.insert(reasons, string.format(
+                "RAP turun %.1f%%; %.0f%% perpindahan bergerak turun",
+                math.abs(totalChangeRatio) * 100,
+                downShare * 100
+            ))
+        end
+        if unstable then
+            table.insert(reasons, string.format(
+                "RAP tidak stabil: rentang %.1f%%, rata-rata %.1f%%, perubahan terbesar %.1f%%",
+                rangeRatio * 100,
+                averageMove * 100,
+                maxSingleMove * 100
+            ))
+        end
+        if #reasons == 0 then
+            table.insert(reasons, "Pergerakan RAP belum stabil")
+        end
+        reason = table.concat(reasons, " | ")
+    end
+
+    local metrics = {
+        BaselineRAP = math.floor(referenceRAP),
+        RecentRAP = math.floor(recentRAP),
+        PeakRAP = math.floor(peakRAP),
+        BoostPercent = math.floor(boostPercent + 0.5),
+        RecentSales = recentSales,
+        HistorySpanDays = historySpanDays,
+        RecentPoints = #recentValues,
+        RecentSpanDays = recentSpanDays,
+        RangeRatio = rangeRatio,
+        AverageMove = averageMove,
+        MaxSingleMove = maxSingleMove,
+        TotalChangeRatio = totalChangeRatio,
+        DownShare = downShare,
+        Stable = stable,
+        Declining = declining,
+        Unstable = unstable,
+        IsNewItem = isNewItem,
+        History = history,
+    }
+    return boosted, math.floor(boostPercent + 0.5), reason, metrics
+end
+
+local function saveDynamicBoostRegistry()
+    dynamicBoostEnvironment.__UNDERAP_BOOST_REGISTRY = DynamicBoostRegistry
+    if not writefile then return false end
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(DynamicBoostRegistry)
+    end)
+    if not ok then
+        warn("[DYNAMIC BOOST] Gagal encode registry:", encoded)
+        return false
+    end
+    local writeOk, writeError = pcall(function()
+        writefile(DYNAMIC_BOOST_REGISTRY_FILE, encoded)
+    end)
+    if not writeOk then
+        warn("[DYNAMIC BOOST] Gagal menyimpan registry:", writeError)
+    end
+    return writeOk
+end
+
+local function loadDynamicBoostRegistry()
+    if not (isfile and readfile) then
+        dynamicBoostEnvironment.__UNDERAP_BOOST_REGISTRY = DynamicBoostRegistry
+        return
+    end
+    local existsOk, exists = pcall(function()
+        return isfile(DYNAMIC_BOOST_REGISTRY_FILE)
+    end)
+    if not existsOk or not exists then
+        dynamicBoostEnvironment.__UNDERAP_BOOST_REGISTRY = DynamicBoostRegistry
+        return
+    end
+
+    local readOk, raw = pcall(function()
+        return readfile(DYNAMIC_BOOST_REGISTRY_FILE)
+    end)
+    if readOk and type(raw) == "string" then
+        local decodeOk, decoded = pcall(function()
+            return HttpService:JSONDecode(raw)
+        end)
+        if decodeOk and type(decoded) == "table" then
+            for storedKey, entry in pairs(decoded) do
+                if type(entry) == "table" and entry.Boosted ~= false then
+                    local itemType = tostring(entry.Type or tostring(storedKey):match("^([^:]+):") or "Unknown")
+                    local itemName = tostring(entry.Name or tostring(storedKey):match("^[^:]+:(.*)$") or storedKey)
+                    DynamicBoostRegistry[getBoostRegistryKey(itemType, itemName)] = {
+                        Boosted = true,
+                        Type = itemType,
+                        Name = itemName,
+                        DetectedAt = tonumber(entry.DetectedAt) or os.time(),
+                        LastDetectedAt = tonumber(entry.LastDetectedAt) or os.time(),
+                        BoostPercent = tonumber(entry.BoostPercent) or 0,
+                        PeakBoostPercent = tonumber(entry.PeakBoostPercent) or tonumber(entry.BoostPercent) or 0,
+                        Reason = tostring(entry.Reason or "Status boost tersimpan"),
+                    }
+                elseif entry == true then
+                    local itemType, itemName = tostring(storedKey):match("^([^:]+):(.*)$")
+                    if itemType and itemName then
+                        DynamicBoostRegistry[getBoostRegistryKey(itemType, itemName)] = {
+                            Boosted = true,
+                            Type = itemType,
+                            Name = itemName,
+                            DetectedAt = os.time(),
+                            LastDetectedAt = os.time(),
+                            BoostPercent = 0,
+                            PeakBoostPercent = 0,
+                            Reason = "Registry lama",
+                        }
+                    end
+                end
+            end
+        elseif not decodeOk then
+            warn("[DYNAMIC BOOST] Registry JSON tidak valid; cache memory tetap dipakai.")
+        end
+    end
+    dynamicBoostEnvironment.__UNDERAP_BOOST_REGISTRY = DynamicBoostRegistry
+end
+
+loadDynamicBoostRegistry()
+
+-- Whitelist selalu menjadi prioritas dan membersihkan status boost lama yang tersimpan.
+local removedWhitelistedBoost = false
+for registryKey, entry in pairs(DynamicBoostRegistry) do
+    if type(entry) == "table"
+        and isBoostWhitelisted(entry.Type, entry.Name, entry.Name) then
+        DynamicBoostRegistry[registryKey] = nil
+        removedWhitelistedBoost = true
+    end
+end
+if removedWhitelistedBoost then
+    saveDynamicBoostRegistry()
+end
+
+local function getDynamicBoostStatus(
+    itemType,
+    rawItemName,
+    displayItemName,
+    itemData,
+    fallbackItemKey,
+    currentRAP,
+    shouldInspectHistory
+)
+    local itemName = displayItemName or rawItemName or "Unknown"
+    local registryKey = getBoostRegistryKey(itemType, itemName)
+    local rawRegistryKey = rawItemName and getBoostRegistryKey(itemType, rawItemName) or nil
+    local registryEntry = DynamicBoostRegistry[registryKey]
+        or (rawRegistryKey and DynamicBoostRegistry[rawRegistryKey] or nil)
+    if registryEntry and rawRegistryKey ~= registryKey and not DynamicBoostRegistry[registryKey] then
+        DynamicBoostRegistry[registryKey] = registryEntry
+        DynamicBoostRegistry[rawRegistryKey] = nil
+        saveDynamicBoostRegistry()
+    end
+
+    if isBoostWhitelisted(itemType, rawItemName, displayItemName) then
+        local removed = false
+        for storedKey, entry in pairs(DynamicBoostRegistry) do
+            if type(entry) == "table"
+                and isBoostWhitelisted(entry.Type, entry.Name, entry.Name) then
+                DynamicBoostRegistry[storedKey] = nil
+                removed = true
+            end
+        end
+        if removed then saveDynamicBoostRegistry() end
+        return false, 0, nil, nil
+    end
+
+    if isForceBoost(itemType, rawItemName, displayItemName) then
+        local now = os.time()
+        local old = registryEntry
+        local forcedEntry = {
+            Boosted = true,
+            Type = tostring(itemType),
+            Name = tostring(itemName),
+            DetectedAt = old and old.DetectedAt or now,
+            LastDetectedAt = now,
+            BoostPercent = tonumber(old and old.BoostPercent) or 0,
+            PeakBoostPercent = tonumber(old and old.PeakBoostPercent)
+                or tonumber(old and old.BoostPercent) or 0,
+            Reason = "Item dipaksa masuk Boost melalui ForceBoost",
+        }
+        DynamicBoostRegistry[registryKey] = forcedEntry
+        if not old then saveDynamicBoostRegistry() end
+        return true, forcedEntry.BoostPercent, forcedEntry.Reason, nil
+    end
+
+    if not shouldInspectHistory and not registryEntry then
+        return false, 0, nil, nil
+    end
+
+    local history, historyError = getDynamicBoostHistory(
+        itemType,
+        itemData,
+        fallbackItemKey
+    )
+    if not history then
+        if registryEntry then
+            return true,
+                tonumber(registryEntry.BoostPercent) or 0,
+                tostring(registryEntry.Reason or "Status boost tersimpan"),
+                nil
+        end
+        if DEBUG then
+            warn("[DYNAMIC BOOST] History gagal:", itemName, historyError)
+        end
+        return false, 0, nil, nil
+    end
+
+    local boosted, boostPercent, reason, metrics = analyzeDynamicBoost(history, currentRAP)
+    if boosted then
+        local now = os.time()
+        local old = registryEntry
+        DynamicBoostRegistry[registryKey] = {
+            Boosted = true,
+            Type = tostring(itemType),
+            Name = tostring(itemName),
+            DetectedAt = old and old.DetectedAt or now,
+            LastDetectedAt = now,
+            BoostPercent = tonumber(boostPercent) or 0,
+            PeakBoostPercent = math.max(
+                tonumber(old and old.PeakBoostPercent) or tonumber(old and old.BoostPercent) or 0,
+                tonumber(boostPercent) or 0
+            ),
+            Reason = tostring(reason or "Boost terdeteksi dari RAP history"),
+        }
+        if not old
+            or old.BoostPercent ~= boostPercent
+            or old.Reason ~= reason then
+            saveDynamicBoostRegistry()
+        end
+        return true, boostPercent, reason, metrics
+    end
+
+    if registryEntry then
+        DynamicBoostRegistry[registryKey] = nil
+        saveDynamicBoostRegistry()
+        print("[DYNAMIC BOOST] Status kembali normal:", itemName)
+    end
+    return false, 0, reason, metrics
+end
+
 
 local function getNukeLimit(itemType, itemName)
     if not itemType or not itemName then
@@ -2683,30 +4344,58 @@ end
 --==================================================
 
 --==================================================
--- KIRIM KE SATU URL
+-- KIRIM MELALUI CLOUDFLARE RELAY KE RUTE YANG DIPILIH
 --==================================================
-local function sendOneWebhook(webhookUrl, payload, label, itemName)
-    if not webhookUrl or webhookUrl == "" then
-        warn("[WEBHOOK] URL kosong untuk", label, "|", tostring(itemName))
+local function sendOneWebhook(route, payload, label, itemName)
+    if type(route) ~= "string" or route == "" then
+        warn("[WEBHOOK RELAY] Route kosong untuk", label, "|", tostring(itemName))
         return false
     end
 
+    local accessKey = RELAY_ACCESS_KEY or globalEnvironment.__UNDERAP_RELAY_ACCESS_KEY
+    if not isValidRelayAccessKey(accessKey) then
+        warn("[WEBHOOK RELAY] Access Key belum tersedia untuk", label, "|", tostring(itemName))
+        return false
+    end
+
+    if not REQUEST then
+        warn("[WEBHOOK RELAY] Request function tidak tersedia.")
+        return false
+    end
+
+    local requestBody = {
+        route = route,
+        payload = payload,
+    }
     local response = safeRequest({
-        Url = webhookUrl,
+        Url = RELAY_ENDPOINT,
         Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode(payload),
+        Headers = {
+            ["Content-Type"] = "application/json",
+            ["Authorization"] = "Bearer " .. accessKey,
+        },
+        Body = HttpService:JSONEncode(requestBody),
     }, 3)
 
     if not response then
-        warn("[WEBHOOK] No response", label, "|", tostring(itemName))
+        warn("[WEBHOOK RELAY] No response", label, "|", tostring(itemName))
         return false
     end
 
-    local status = tonumber(response.StatusCode)
-    if status and status >= 400 then
-        warn("[WEBHOOK] Discord error", status, label, "|", tostring(itemName),
-            ":", tostring(response.Body))
+    local status = tonumber(response.StatusCode or response.StatusCodeValue or response.Status)
+    local responseBody = getResponseBody(response)
+    local decodedResponse
+    if type(responseBody) == "string" and responseBody ~= "" then
+        local decodeOk, decoded = pcall(function()
+            return HttpService:JSONDecode(responseBody)
+        end)
+        if decodeOk then decodedResponse = decoded end
+    end
+
+    if (status and status >= 400) or response.Success == false
+        or (type(decodedResponse) == "table" and decodedResponse.ok == false) then
+        local detail = type(decodedResponse) == "table" and decodedResponse.error or responseBody
+        warn("[WEBHOOK RELAY] Gagal", status or "unknown", label, "|", tostring(itemName), ":", tostring(detail))
         return false
     end
 
@@ -2714,16 +4403,16 @@ local function sendOneWebhook(webhookUrl, payload, label, itemName)
 end
 
 local function sendWebhook(webhookType, ownerId, listing)
-    local server1Url = WEBHOOKS.SERVER1 and WEBHOOKS.SERVER1[webhookType]
-    local server2Url = WEBHOOKS.SERVER2 and WEBHOOKS.SERVER2[webhookType]
+    local server1Route = "SERVER1/" .. tostring(webhookType)
+    local server2Route = "SERVER2/" .. tostring(webhookType)
 
-    if not server1Url or server1Url == "" or string.find(server1Url, "PASTE_") then
-        warn("[WEBHOOK] URL Server 1 belum diisi:", webhookType)
+    if not RELAY_ENDPOINT or RELAY_ENDPOINT == "" then
+        warn("[WEBHOOK RELAY] Endpoint belum dikonfigurasi:", webhookType)
         return false
     end
 
     if not REQUEST then
-        warn("[WEBHOOK] Request function tidak tersedia.")
+        warn("[WEBHOOK RELAY] Request function tidak tersedia.")
         return false
     end
 
@@ -2731,7 +4420,7 @@ local function sendWebhook(webhookType, ownerId, listing)
     local ownerInfo = getOwnerInfo(ownerId)
     local ownerAvatarUrl = getOwnerAvatarUrl(ownerId)
     local ownerProfileUrl = getOwnerProfileUrl(ownerId)
-    local itemImageUrl = getItemImageUrl(listing.itemType, listing.itemKey)
+    local itemImageUrl = getItemImageUrl(listing.itemType, listing.itemKey, listing.itemName)
 
     -- PENTING: label varian harus berasal dari listing yang sedang discan,
     -- bukan template sword di getItemDetails() (template bisa punya child/metadata
@@ -2768,17 +4457,10 @@ local function sendWebhook(webhookType, ownerId, listing)
         itemDisplay = itemDisplay .. "\n**(" .. tostring(listing.itemType) .. ")**"
     end
 
-    local boothText
-    if listing.boothClaimed then
-        local loc = tostring(listing.boothLocation or "")
-        local ring = "Luar"
-        if string.find(loc, "Dalam") then
-            ring = "Dalam"
-        end
-        boothText = "✅ Yes • " .. ring
-    else
-        boothText = "❌ Belum claim"
-    end
+    local boothStatusText = listing.boothClaimed and "✅ Claimed" or "❌ Unclaim"
+    local boothLocationText = listing.boothClaimed
+        and tostring(listing.boothLocation or "Lokasi booth tidak terdeteksi")
+        or "-"
 
     local diffText = string.format("%s (%.0f%%)",
         formatNumber(listing.profit), listing.discount)
@@ -2794,7 +4476,8 @@ local function sendWebhook(webhookType, ownerId, listing)
         { name = "Price", value = "<:token:1551478922242162708> " .. formatNumber(listing.price), inline = true },
         { name = "Current RAP", value = "📊 " .. formatNumber(listing.rap), inline = true },
         { name = "Profit", value = "🔻 " .. diffText, inline = true },
-        { name = "Booth Claimed", value = boothText, inline = true },
+        { name = "Booth Status", value = boothStatusText, inline = true },
+        { name = "Booth Location", value = boothLocationText, inline = false },
         { name = "Link Server", value = serverShort, inline = false },
     }
 
@@ -2806,6 +4489,23 @@ local function sendWebhook(webhookType, ownerId, listing)
                 formatNumber(listing.salesHistory.totalSales)),
             inline = false,
         })
+    end
+
+    if webhookType == "BOOSTED" then
+        if listing.boostPercent ~= nil then
+            table.insert(fields, {
+                name = "Boost Percent",
+                value = string.format("+%.0f%%", tonumber(listing.boostPercent) or 0),
+                inline = true,
+            })
+        end
+        if listing.boostReason and listing.boostReason ~= "" then
+            table.insert(fields, {
+                name = "Boost Reason",
+                value = tostring(listing.boostReason),
+                inline = false,
+            })
+        end
     end
 
     if ownerProfileUrl then
@@ -2838,18 +4538,16 @@ local function sendWebhook(webhookType, ownerId, listing)
     }
 
     -- ====== KIRIM KE SERVER 1 (LANGSUNG) ======
-    local ok1 = sendOneWebhook(server1Url, payload, "SERVER1/" .. tostring(webhookType), listing.itemName)
+    local ok1 = sendOneWebhook(server1Route, payload, server1Route, listing.itemName)
 
         -- ====== KIRIM KE SERVER 2 (DELAY) ======
-    if ENABLE_SERVER2_WEBHOOK
-        and server2Url and server2Url ~= ""
-        and not string.find(server2Url, "PASTE_") then
+    if ENABLE_SERVER2_WEBHOOK then
         local itemLabel = listing.itemName
         local wt = webhookType
 
         task.delay(SECOND_WEBHOOK_DELAY, function()
             pcall(function()
-                sendOneWebhook(server2Url, payload, "SERVER2/" .. tostring(wt), itemLabel)
+                sendOneWebhook(server2Route, payload, server2Route, itemLabel)
             end)
         end)
     end
@@ -2861,12 +4559,15 @@ end
 -- AUTO-BUY WEBHOOK NOTIFICATION
 --==================================================
 
-local function sendAutoBuyWebhook(itemName, itemType, itemKey, price, rap, profit, discount, ownerId)
-    local server1Url = WEBHOOKS.SERVER1 and WEBHOOKS.SERVER1.AUTO_BUY
-    local server2Url = WEBHOOKS.SERVER2 and WEBHOOKS.SERVER2.AUTO_BUY
+local function sendAutoBuyWebhook(
+    itemName, itemType, itemKey, price, rap, profit, discount, ownerId,
+    boothClaimed, boothLocation, boothListingActive
+)
+    local server1Route = "SERVER1/AUTO_BUY"
+    local server2Route = "SERVER2/AUTO_BUY"
 
-    if not server1Url or server1Url == "" or string.find(server1Url, "PASTE_") then
-        warn("[AUTO-BUY WEBHOOK] URL Server 1 belum diisi.")
+    if not RELAY_ENDPOINT or RELAY_ENDPOINT == "" then
+        warn("[AUTO-BUY WEBHOOK] Cloudflare Relay endpoint belum dikonfigurasi.")
         return false
     end
 
@@ -2890,7 +4591,7 @@ local buyerAvatarUrl = getOwnerAvatarUrl(lp.UserId)
     -- Dapatkan info penjual (ownerId)
     local ownerInfo = getOwnerInfo(ownerId)
     local ownerProfileUrl = getOwnerProfileUrl(ownerId)
-    local itemImageUrl = getItemImageUrl(itemType, itemKey)
+    local itemImageUrl = getItemImageUrl(itemType, itemKey, itemName)
 
     local embed = {
         title = "🛒 AUTO-BUY SUCCESS",
@@ -2931,6 +4632,18 @@ local buyerAvatarUrl = getOwnerAvatarUrl(lp.UserId)
                 value = string.format("`%s`", ownerInfo.displayName or ownerInfo.username),
                 inline = true,
             },
+            {
+                name = "Booth Status",
+                value = boothClaimed and "✅ Claimed" or "❌ Unclaim",
+                inline = true,
+            },
+            {
+                name = "Booth Location",
+                value = boothClaimed
+                    and tostring(boothLocation or "Lokasi booth tidak terdeteksi")
+                    or "-",
+                inline = false,
+            },
         },
         footer = {
             text = "Seller ID: " .. tostring(ownerId),
@@ -2968,16 +4681,14 @@ local buyerAvatarUrl = getOwnerAvatarUrl(lp.UserId)
     }
 
         -- ====== KIRIM KE SERVER 1 (LANGSUNG) ======
-    local ok1 = sendOneWebhook(server1Url, payload, "SERVER1/AUTO_BUY", itemName)
+    local ok1 = sendOneWebhook(server1Route, payload, server1Route, itemName)
 
     -- ====== KIRIM KE SERVER 2 (DELAY) ======
-        if ENABLE_SERVER2_WEBHOOK
-        and server2Url and server2Url ~= ""
-        and not string.find(server2Url, "PASTE_") then
+    if ENABLE_SERVER2_WEBHOOK then
         local itemLabel = itemName
         task.delay(SECOND_WEBHOOK_DELAY, function()
             pcall(function()
-                sendOneWebhook(server2Url, payload, "SERVER2/AUTO_BUY", itemLabel)
+                sendOneWebhook(server2Route, payload, server2Route, itemLabel)
             end)
         end)
     end
@@ -3247,12 +4958,6 @@ local function inspectListing(
     -- SPECIAL CHECK
     --==================================================
 
-    local boostedCandidate =
-        isBoosted(
-            itemType,
-            itemName
-        )
-
     local nukeLimit = getNukeLimit(itemType, itemName)
 
     local isNuke =
@@ -3266,7 +4971,30 @@ local function inspectListing(
                 tierName
             )
 
-       local boosted = boostedCandidate and isUnderrap
+    local rawItemName = typeof(listing.Item) == "table"
+        and (listing.Item.Name or listing.Item.ItemName)
+        or listing.ItemName
+        or listing.itemName
+        or itemName
+
+    local boosted, boostPercent, boostReason, boostMetrics =
+        getDynamicBoostStatus(
+            itemType,
+            rawItemName,
+            itemName,
+            typeof(listing.Item) == "table" and listing.Item or nil,
+            rapKey or itemKey,
+            rap,
+            isUnderrap or isNuke
+        )
+
+    -- Nuke tetap menjadi klasifikasi prioritas seperti pada underfix.lua.
+    if isNuke then
+        boosted = false
+        boostPercent = 0
+        boostReason = nil
+        boostMetrics = nil
+    end
 
     -- Cek AUTO_BUY_LIST secara case-insensitive agar konsisten
     -- dengan pencocokan di bagian auto-buy.
@@ -3317,17 +5045,6 @@ local function inspectListing(
     -- DEBUG
     --==================================================
 
-    print(
-        string.format(
-            "[ITEM] %s | Price: %s | RAP: %s | Tier: %s | %.2f%% below RAP",
-            tostring(itemName),
-            tostring(price),
-            tostring(rap),
-            tostring(tierName),
-            discount
-        )
-    )
-
     if boosted then
 
         print(
@@ -3336,7 +5053,11 @@ local function inspectListing(
             "| Price:",
             price,
             "| RAP:",
-            rap
+            rap,
+            "| Boost:",
+            string.format("+%.0f%%", tonumber(boostPercent) or 0),
+            "| Reason:",
+            tostring(boostReason or "ForceBoost/registry")
         )
     end
 
@@ -3412,10 +5133,14 @@ local function inspectListing(
             profit = rap - price,
             tierName = tierName,
             boosted = boosted,
+            boostPercent = boostPercent,
+            boostReason = boostReason,
+            boostMetrics = boostMetrics,
             nuke = isNuke,
             nukeLimit = nukeLimit,
             deepUnderrap = isDeepUnderrap,
             boothClaimed = boothMetadata.claimed,
+            boothListingActive = boothMetadata.listingActive,
             boothLocation = boothMetadata.location,
             salesHistory = salesHistory,
             pendingSalesHistory = pendingSalesHistory,   -- <-- TAMBAHAN
@@ -3424,371 +5149,471 @@ local function inspectListing(
 end
 
 --==================================================
--- PERSIST VISITED SERVERS (antar hop)
+-- SERVER HISTORY + SERVER BROWSER + PUBLIC API REJOIN
+-- Sistem normal hop memakai RefreshServerBrowser/ServerBrowserTeleport.
+-- Public Server API dipakai oleh auto-rejoin saat koneksi/teleport bermasalah.
 --==================================================
-local VISITED_KEY = "ApayaVisitedServers"
+local SERVER_HISTORY_FILE = "underap_server_history.json"
+local SERVER_HISTORY_FILE_AVAILABLE =
+	type(readfile) == "function"
+	and type(writefile) == "function"
 
-local function saveVisitedServers()
-    pcall(function()
-        local encoded = HttpService:JSONEncode(visitedServers)
-        TeleportService:SetTeleportSetting(VISITED_KEY, encoded)
-    end)
+if not SERVER_HISTORY_FILE_AVAILABLE then
+	warn("[SERVER HISTORY] File API tidak lengkap; riwayat hanya bertahan selama global environment executor masih hidup.")
 end
 
-local function loadVisitedServers()
-    local loaded = {}
-    pcall(function()
-        local encoded = TeleportService:GetTeleportSetting(VISITED_KEY)
-        if encoded and encoded ~= "" then
-            local decoded = HttpService:JSONDecode(encoded)
-            if typeof(decoded) == "table" then
-                loaded = decoded
-            end
-        end
-    end)
-    return loaded
+local function loadServerHistory()
+	local history = {}
+	local seen = {}
+
+	local function addEntry(entry)
+		local jobId = entry
+		if type(entry) == "table" then
+			jobId = entry.jobId or entry.JobId
+		end
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(history, jobId)
+		end
+	end
+
+	if type(readfile) == "function" then
+		local shouldRead = true
+		if type(isfile) == "function" then
+			local checkOk, exists = pcall(isfile, SERVER_HISTORY_FILE)
+			shouldRead = checkOk and exists == true
+		end
+
+		if shouldRead then
+			local ok, saved = pcall(function()
+				return HttpService:JSONDecode(readfile(SERVER_HISTORY_FILE))
+			end)
+			if ok and type(saved) == "table" then
+				for _, entry in ipairs(saved) do
+					addEntry(entry)
+				end
+			end
+		end
+	end
+	local memoryHistory = globalEnvironment.__UNDERAP_SERVER_HISTORY
+	if type(memoryHistory) == "table" then
+		for _, entry in ipairs(memoryHistory) do
+			addEntry(entry)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = history
+	return history
+end
+local function saveServerHistory(history)
+	local normalized = {}
+	local seen = {}
+	for _, jobId in ipairs(history or {}) do
+		if type(jobId) == "string" and jobId ~= "" and not seen[jobId] then
+			seen[jobId] = true
+			table.insert(normalized, jobId)
+		end
+	end
+	globalEnvironment.__UNDERAP_SERVER_HISTORY = normalized
+	if type(writefile) == "function" then
+		pcall(function()
+			writefile(SERVER_HISTORY_FILE, HttpService:JSONEncode(normalized))
+		end)
+	end
 end
 
-local function clearVisitedServers()
-    visitedServers = {}
-    pcall(function()
-        TeleportService:SetTeleportSetting(VISITED_KEY, "{}")
-    end)
+local function rememberVisitedServer(history, jobId)
+	if type(jobId) ~= "string" or jobId == "" then
+		return history
+	end
+	for _, savedJobId in ipairs(history) do
+		if savedJobId == jobId then
+			return history
+		end
+	end
+	table.insert(history, jobId)
+	saveServerHistory(history)
+	return history
 end
 
---==================================================
--- SERVER API (versi lama)
---==================================================
+-- Server saat ini selalu masuk riwayat. Target berikutnya juga dicatat sebelum
+-- dicoba agar tidak dipilih berulang kali dalam satu siklus pencarian.
+local initialServerHistory = loadServerHistory()
+rememberVisitedServer(initialServerHistory, game.JobId)
+print(
+    "[SERVER HISTORY] JobId saat ini:",
+    game.JobId,
+    "| server unik tersimpan:",
+    #initialServerHistory
+)
 
--- Load visited list dari setting yang persist antar hop
-visitedServers = loadVisitedServers()
+local function fetchPublicServerPage(placeId, cursor)
+	local url = string.format(
+		"https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100",
+		tostring(placeId)
+	)
+	if type(cursor) == "string" and cursor ~= "" then
+		url ..= "&cursor=" .. HttpService:UrlEncode(cursor)
+	end
 
-print("[Scanner] 📋 Visited servers (loaded):", (function()
-    local n = 0
-    for _ in pairs(visitedServers) do n = n + 1 end
-    return n
-end)())
+	local requestOk, response = pcall(function()
+		return httpRequest({ Url = url, Method = "GET" })
+	end)
+	if not requestOk then
+		return nil, "request gagal: " .. tostring(response)
+	end
 
-local function getNewServerOnce()
+	local statusCode
+	local body
+	if type(response) == "table" then
+		statusCode = tonumber(response.StatusCode or response.Status or response.status_code)
+		body = response.Body or response.body
+	elseif type(response) == "string" then
+		body = response
+	end
+	if statusCode and (statusCode < 200 or statusCode >= 300) then
+		return nil, "HTTP " .. tostring(statusCode)
+	end
+	if type(body) ~= "string" or body == "" then
+		return nil, "response body kosong"
+	end
 
-    if not REQUEST then
-        warn("[SERVER HOP] Request function tidak tersedia.")
-        return nil
+	local decodeOk, page = pcall(function()
+		return HttpService:JSONDecode(body)
+	end)
+	if not decodeOk or type(page) ~= "table" or type(page.data) ~= "table" then
+		return nil, "response JSON server tidak valid"
+	end
+	return page
+end
+
+local function resetPublicServerSearchPass(search)
+	search.Cursor = nil
+	search.EndReached = false
+	search.FoundOtherServer = false
+	search.PageStarted = false
+	search.Queue = {}
+	search.Queued = {}
+	search.SeenCursors = {}
+end
+
+local function createPublicServerSearch()
+	local search = {
+		Attempted = {},
+	}
+	resetPublicServerSearchPass(search)
+	return search
+end
+
+local function takeQueuedPublicServer(search, visited, currentJobId)
+	while #search.Queue > 0 do
+		local index = math.random(1, #search.Queue)
+		local candidate = table.remove(search.Queue, index)
+		search.Queued[candidate.JobId] = nil
+		if
+			candidate.JobId ~= currentJobId
+			and not visited[candidate.JobId]
+			and not search.Attempted[candidate.JobId]
+		then
+			search.Attempted[candidate.JobId] = true
+			return candidate
+		end
+	end
+	return nil
+end
+
+local function restartExhaustedPublicServerSearch(search, currentJobId)
+	local hadOtherServers = search.FoundOtherServer
+
+	-- History lintas rejoin tidak pernah dihapus otomatis. Browser/API dapat
+	-- menampilkan subset server yang sama; menghapus history di sini membuat
+	-- akun berputar di kumpulan JobId yang itu-itu saja.
+	search.Attempted = {}
+	resetPublicServerSearchPass(search)
+
+	if hadOtherServers then
+		return nil, "semua server yang ditemukan sudah pernah dicoba; menunggu server baru", false
+	end
+	return nil, "belum ada server lain; mencari lagi tanpa reset history", false
+end
+
+local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
+	local history = loadServerHistory()
+	local visited = {}
+	for _, jobId in ipairs(history) do
+		visited[jobId] = true
+	end
+	visited[currentJobId] = true
+
+	local queued = takeQueuedPublicServer(search, visited, currentJobId)
+	if queued then
+		rememberVisitedServer(history, queued.JobId)
+		return queued, "server baru", false
+	end
+	if search.EndReached then
+		-- Mulai ulang pembacaan halaman, tetapi pertahankan semua JobId yang pernah dicoba.
+		return restartExhaustedPublicServerSearch(search, currentJobId)
+	end
+
+	for _ = 1, SERVER_API_MAX_PAGES_PER_SEARCH do
+		local cursorKey = search.Cursor or "__FIRST_PAGE__"
+		if search.SeenCursors[cursorKey] then
+			resetPublicServerSearchPass(search)
+			return nil, "cursor server berulang; pencarian diulang dari awal", false
+		end
+
+		local page, fetchError = fetchPublicServerPage(placeId, search.Cursor)
+		if not page then
+			return nil, fetchError, false
+		end
+		search.SeenCursors[cursorKey] = true
+		search.PageStarted = true
+
+		for _, server in ipairs(page.data) do
+			local jobId = server.id
+			local playing = tonumber(server.playing) or 0
+			local maxPlayers = tonumber(server.maxPlayers) or math.huge
+			if type(jobId) == "string" and jobId ~= "" and playing < maxPlayers then
+				if jobId ~= currentJobId then
+					search.FoundOtherServer = true
+					if
+						not visited[jobId]
+						and not search.Attempted[jobId]
+						and not search.Queued[jobId]
+					then
+						search.Queued[jobId] = true
+						table.insert(search.Queue, {
+							JobId = jobId,
+							PlaceId = placeId,
+						})
+					end
+				end
+			end
+		end
+
+		local nextCursor = page.nextPageCursor
+		if type(nextCursor) ~= "string" or nextCursor == "" then
+			nextCursor = nil
+		end
+		search.Cursor = nextCursor
+		search.EndReached = nextCursor == nil
+
+		queued = takeQueuedPublicServer(search, visited, currentJobId)
+		if queued then
+			rememberVisitedServer(history, queued.JobId)
+			return queued, "server baru", false
+		end
+
+		if search.EndReached then
+			-- Tidak ada kandidat baru pada pass ini. Jangan pernah hapus history:
+			-- tunggu server baru muncul dan temukan saat refresh halaman berikutnya.
+			return restartExhaustedPublicServerSearch(search, currentJobId)
+		end
+	end
+
+	return nil, "melanjutkan halaman server berikutnya", false
+end
+
+local function TeleportNewPlaza(regionFilter)
+    local browserReady =
+        RefreshServerBrowser ~= nil
+        and ServerBrowserTeleport ~= nil
+        and ServerBrowserData ~= nil
+        and UniverseIds ~= nil
+
+    if not browserReady then
+        warn("[SERVER HOP] Remote browser tidak lengkap; akan memakai Public Server API fallback.")
     end
 
-    local preferredServers = {}
-    local fallbackServers = {}
-    local cursor = nil
-    local pagesRead = 0
+    -- Search state dipertahankan sepanjang worker agar cursor/target tidak diulang.
+    local publicFallbackSearch = createPublicServerSearch()
+    local emptyResponseCount = browserReady and 0 or 2
 
-    repeat
-        local url = string.format(
-            "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&limit=100",
-            tostring(game.PlaceId)
+    local function tryPublicServerFallback()
+        if not httpRequest then
+            return false, "executor tidak menyediakan request/http_request"
+        end
+
+        local target, searchMessage = getNextUnvisitedPublicServer(
+            publicFallbackSearch,
+            game.PlaceId,
+            game.JobId
         )
-
-        if cursor then
-            url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+        if not target then
+            return false, searchMessage or "Public Server API belum menemukan target"
         end
 
-        local response = safeRequest({
-            Url = url,
-            Method = "GET",
-            Headers = {
-                ["Accept"] = "application/json",
-            },
-        }, 2)
-
-        local responseBody = getResponseBody(response)
-
-        if not responseBody then
-            warn("[SERVER HOP] Response kosong.")
-            return nil
-        end
-
-        local statusCode = tonumber(response.StatusCode)
-
-        if statusCode and (statusCode < 200 or statusCode >= 300) then
-            warn(
-                "[SERVER HOP] API HTTP error:",
-                tostring(statusCode),
-                tostring(responseBody):sub(1, 300)
+        task.wait(TELEPORT_DELAY_SECONDS)
+        setNormalHopPending(target)
+        local teleportOk, teleportError = pcall(function()
+            TeleportService:TeleportToPlaceInstance(
+                target.PlaceId,
+                target.JobId,
+                LocalPlayer
             )
-            return nil
-        end
-
-        local decodeSuccess, data = pcall(function()
-            return HttpService:JSONDecode(responseBody)
         end)
 
-        if not decodeSuccess
-            or not data
-            or typeof(data.data) ~= "table"
-        then
-            warn(
-                "[SERVER HOP] Data server tidak valid:",
-                tostring(responseBody):sub(1, 300)
-            )
-            return nil
+        if teleportOk then
+            print("[SERVER HOP] Public API fallback menuju server:", target.JobId)
+            return true
         end
 
-        pagesRead += 1
+        clearNormalHopPending()
+        return false, "TeleportToPlaceInstance gagal: " .. tostring(teleportError)
+    end
 
-                for _, server in ipairs(data.data) do
-            if typeof(server) == "table"
-                and server.id
-                and server.id ~= game.JobId
-                and not blockedServerIds[tostring(server.id)]
-                and not visitedServers[tostring(server.id)]     -- ⬅️ SKIP visited
-                and tonumber(server.playing) ~= nil
-                and tonumber(server.maxPlayers) ~= nil
-                and tonumber(server.playing) < tonumber(server.maxPlayers)
-            then
-                local playing = tonumber(server.playing)
+    while true do
+        local autoRejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
+        if autoRejoinState and autoRejoinState.Rejoining then
+            return false
+        end
 
-                if playing >= MIN_PREFERRED_PLAYERS
-                    and playing <= MAX_PREFERRED_PLAYERS then
-                    table.insert(preferredServers, server)
-                elseif playing >= MIN_FALLBACK_PLAYERS
-                    and playing < MIN_PREFERRED_PLAYERS then
-                    table.insert(fallbackServers, server)
+        if browserReady then
+            local refreshOk, serverBuffers = pcall(function()
+                return RefreshServerBrowser:InvokeServer(regionFilter)
+            end)
+
+            if not refreshOk or type(serverBuffers) ~= "table" then
+                emptyResponseCount += 1
+                warn(
+                    "[SERVER HOP] RefreshServerBrowser tidak memberi tabel (",
+                    tostring(emptyResponseCount),
+                    "/2 ): ",
+                    tostring(serverBuffers)
+                )
+            else
+                emptyResponseCount = 0
+                local printed = {}
+                local jobsId = {}
+                local browserSnapshotValid = true
+                local hasOtherVisibleServer = false
+                local history = loadServerHistory()
+                rememberVisitedServer(history, game.JobId)
+                local visited = { [game.JobId] = true }
+                for _, jobId in ipairs(history) do
+                    visited[jobId] = true
+                end
+
+                for _, buffer in pairs(serverBuffers) do
+                    if buffer then
+                        local decodeOk, serverData = pcall(function()
+                            return ServerBrowserData.readReplicationBuffer(buffer)
+                        end)
+                        if not decodeOk or type(serverData) ~= "table" then
+                            browserSnapshotValid = false
+                        elseif
+                            (
+                                serverData.placeId == UniverseIds.TradingPlaza.PlaceId
+                                or serverData.placeId == UniverseIds.ProTradingPlaza.PlaceId
+                            )
+                            and type(serverData.jobId) == "string"
+                            and serverData.jobId ~= ""
+                            and not printed[serverData.jobId]
+                        then
+                            printed[serverData.jobId] = true
+                            local candidate = {
+                                jobId = serverData.jobId,
+                                placeId = serverData.placeId,
+                            }
+                            if serverData.jobId ~= game.JobId then
+                                hasOtherVisibleServer = true
+                            end
+                            if serverData.jobId ~= game.JobId and not visited[serverData.jobId] then
+                                table.insert(jobsId, candidate)
+                            end
+                        end
+                    end
+                end
+
+                local triedCandidate = false
+                while #jobsId > 0 do
+                    autoRejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
+                    if autoRejoinState and autoRejoinState.Rejoining then
+                        return false
+                    end
+
+                    local index = math.random(1, #jobsId)
+                    local candidate = table.remove(jobsId, index)
+                    triedCandidate = true
+                    rememberVisitedServer(history, candidate.jobId)
+                    print("[SERVER HOP] Mencoba JobId baru:", candidate.jobId)
+                    task.wait(TELEPORT_DELAY_SECONDS)
+                    setNormalHopPending(candidate)
+                    local teleportCallOk, result = pcall(function()
+                        return ServerBrowserTeleport:InvokeServer(candidate.jobId, candidate.placeId)
+                    end)
+                    if teleportCallOk and result == true then
+                        return true
+                    end
+                    clearNormalHopPending()
+                end
+
+                if #jobsId == 0 and browserSnapshotValid then
+                    if triedCandidate then
+                        warn("[SERVER HOP] Kandidat browser sudah dicoba/gagal; beralih ke Public Server API tanpa reset history.")
+                    elseif hasOtherVisibleServer then
+                        warn("[SERVER HOP] Server pada snapshot browser sudah pernah dikunjungi; beralih ke Public Server API.")
+                    else
+                        warn("[SERVER HOP] Tidak ada server baru pada snapshot browser; beralih ke Public Server API.")
+                    end
+                    emptyResponseCount = 2
+                elseif #jobsId == 0 and not browserSnapshotValid then
+                    warn("[SERVER HOP] Snapshot browser tidak lengkap; tidak reset history, mencoba Public Server API.")
+                    emptyResponseCount = 2
                 end
             end
         end
 
-        -- NOTE: pakai data.nextPageCursor (top-level), bukan data.data.nextPageCursor
-        cursor = data.nextPageCursor
-    until not cursor or pagesRead >= SERVER_API_MAX_PAGES
-
-    local pool = nil
-
-    if #preferredServers > 0 then
-        pool = preferredServers
-        print("[SERVER HOP] Prioritas: random server 10-25 player")
-    elseif #fallbackServers > 0 then
-        pool = fallbackServers
-        print("[SERVER HOP] Pool 10-25 kosong; fallback random server 5-9 player")
-    end
-
-        -- ⬇️ AUTO-RESET: kalau semua server udah pernah dikunjungi,
-    -- reset visited list biar bisa muter lagi (biar gak stuck)
-    if (not pool or #pool == 0) and next(visitedServers) ~= nil then
-        local clearedCount = 0
-        for _ in pairs(visitedServers) do
-            clearedCount = clearedCount + 1
-        end
-
-        print("======================================")
-        print("[SERVER HOP] 🔄 Semua server udah dikunjungi.")
-        print("[SERVER HOP] Reset visited list (" .. clearedCount .. " server) biar bisa muter lagi.")
-        print("======================================")
-
-        clearVisitedServers()   -- ⬅️ pakai helper, biar ke-save ke setting
-        return getNewServerOnce()   -- retry sekali setelah reset
-    end
-
-    if not pool or #pool == 0 then
-        warn("[SERVER HOP] Tidak ada server yang tersedia.")
-        return nil
-    end
-
-    local selected = pool[math.random(1, #pool)]
-
-    local currentHopCount = 0
-    pcall(function()
-        currentHopCount = tonumber(
-            TeleportService:GetTeleportSetting(TELEPORT_SETTING_KEY)
-        ) or 0
-    end)
-
-    pcall(function()
-        TeleportService:SetTeleportSetting(
-            TELEPORT_SETTING_KEY,
-            tostring(currentHopCount + 1)
-        )
-    end)
-
-    print("======================================")
-    print("[SERVER HOP] Target:", tostring(selected.id))
-    print("[SERVER HOP] Players:", tostring(selected.playing), "/", tostring(selected.maxPlayers))
-    print("[SERVER HOP] Pool size:", tostring(#pool))
-    print("[SERVER HOP] Pool target:", #preferredServers > 0 and "10+ player" or "fallback")
-    print("======================================")
-
-    lastTeleportTargetId = tostring(selected.id)
-    return selected.id
-end
-
-local function getNewServer()
-    for attempt = 1, SAFE_SERVER_HOP_RETRY_LIMIT + 1 do
-        local serverId = getNewServerOnce()
-
-        if serverId then
-            return serverId
-        end
-
-        if attempt <= SAFE_SERVER_HOP_RETRY_LIMIT then
-            warn(
-                "[SERVER HOP] Mencari server lagi (percobaan "
-                .. tostring(attempt + 1)
-                .. "/"
-                .. tostring(SAFE_SERVER_HOP_RETRY_LIMIT + 1)
-                .. ")."
-            )
-
+        -- Dua respons nil/error atau snapshot tanpa kandidat baru akan memakai API
+        -- publik. History tidak direset hanya karena browser menampilkan subset server.
+        if not browserReady or emptyResponseCount >= 2 then
+            warn("[SERVER HOP] Refresh browser tidak tersedia/gagal 2 kali; mencoba Public Server API fallback.")
+            local fallbackOk, fallbackMessage = tryPublicServerFallback()
+            if fallbackOk then
+                return true
+            end
+            warn("[SERVER HOP] Public API fallback:", tostring(fallbackMessage))
+            emptyResponseCount = 0
+            task.wait(SERVER_BROWSER_RETRY_SECONDS)
+        else
             task.wait(
-                SERVER_HOP_FAILURE_RETRY_DELAY_SECONDS
+                emptyResponseCount > 0 and SERVER_BROWSER_RETRY_SECONDS
+                    or TELEPORT_DELAY_SECONDS
             )
         end
     end
-
-    return nil
 end
 
 
---==================================================
--- TELEPORT FAILED HANDLER
---==================================================
-
-TeleportService.TeleportInitFailed:Connect(
-    function(
-        player,
-        teleportResult,
-        errorMessage
-    )
-
-        if player ~= LocalPlayer then
-            return
-        end
-
-        warn(
-            "[SERVER HOP] TeleportInitFailed:",
-            tostring(teleportResult),
-            tostring(errorMessage)
-        )
-
-        if lastTeleportTargetId then
-            blockedServerIds[lastTeleportTargetId] = true
-            lastTeleportTargetId = nil
-        end
-
-        hopAttemptCount += 1
-        hopInProgress = false
-        lastServerHopAt = 0
-
-        if hopAttemptCount > SAFE_SERVER_HOP_RETRY_LIMIT then
-            hopAttemptCount = 0
-            warn(
-                "[SERVER HOP] Batas retry teleport tercapai; menunggu siklus berikutnya."
-            )
-            return
-        end
-
-        task.delay(2, function()
-            pcall(function()
-                serverHop()
-            end)
-        end)
-    end
-)
-
---==================================================
--- SERVER HOP
---==================================================
-
-serverHop = function(serverId)
-
+-- Satu pintu masuk normal hop agar tidak berbenturan dengan auto-rejoin.
+serverHop = function()
     if not ENABLE_SERVER_HOP then
-        print("[Server Hop] Disabled.")
-        return
+        print("[SERVER HOP] Disabled.")
+        return false
     end
 
-    if hopInProgress then
-        print("[Server Hop] Hop sedang berjalan, skip.")
-        return
+    local rejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
+    if rejoinState and rejoinState.Rejoining then
+        print("[SERVER HOP] Normal hop dilewati karena auto-rejoin sedang aktif.")
+        return false
     end
 
-    if not serverId and not canDoServerHop() then
-        print("[Server Hop] Cooldown aktif; menunggu server hop berikutnya.")
-        return
+    local activeHop = globalEnvironment.__UNDERAP_SERVER_HOP_RUNNING
+    if type(activeHop) == "table" and activeHop.JobId == game.JobId then
+        warn("[SERVER HOP] Worker normal sudah berjalan; permintaan duplikat dilewati.")
+        return false
     end
 
-    hopInProgress = true
-
-    print("======================================")
-    print("[Server Hop] Semua webhook sudah dikirim.")
-    if ENABLE_SERVER2_WEBHOOK and ENABLE_SERVER2_HOP_WAIT then
-        print(string.format("[Server Hop] Tunggu %d detik biar S2 webhook kelar dulu...", SECOND_WEBHOOK_DELAY + 2))
-        task.wait(SECOND_WEBHOOK_DELAY + 2)
+    local hopState = { JobId = game.JobId }
+    globalEnvironment.__UNDERAP_SERVER_HOP_RUNNING = hopState
+    local ok, result = pcall(TeleportNewPlaza, nil)
+    if globalEnvironment.__UNDERAP_SERVER_HOP_RUNNING == hopState then
+        globalEnvironment.__UNDERAP_SERVER_HOP_RUNNING = nil
     end
-    if not serverId then
-        print("[Server Hop] Menunggu " .. tostring(SERVER_HOP_DELAY_SECONDS) .. " detik...")
+    if not ok then
+        warn("[SERVER HOP] TeleportNewPlaza berhenti karena error:", tostring(result))
+        return false
     end
-    print("======================================")
-
-    if not serverId then
-        task.wait(SERVER_HOP_DELAY_SECONDS)
-        serverId = getNewServer()
-    else
-        print("[Server Hop] Target sudah disiapkan saat webhook phase.")
-    end
-
-    if not serverId then
-        hopInProgress = false
-        warn("[Server Hop] Tidak menemukan server baru.")
-        task.delay(SERVER_HOP_FAILURE_RETRY_DELAY_SECONDS, function()
-            if not hopInProgress then serverHop() end
-        end)
-        return
-    end
-
-        lastServerHopAt = os.clock()
-
-    -- ⬇️ MARK VISITED: biar gak balik ke server ini lagi
-    visitedServers[tostring(serverId)] = true
-
-    -- ⬇️ PERSIST ke setting biar gak hilang saat restart setelah teleport
-    saveVisitedServers()
-
-    print("[Server Hop] Teleport ke:", tostring(serverId))
-    print("[Server Hop] Total visited:", (function()
-        local n = 0
-        for _ in pairs(visitedServers) do n = n + 1 end
-        return n
-    end)())
-
-    local success, result = pcall(function()
-        TeleportService:TeleportToPlaceInstance(
-            game.PlaceId,
-            serverId,
-            LocalPlayer
-        )
-    end)
-
-    if not success then
-        hopInProgress = false
-        lastServerHopAt = 0
-        preparedServerId = nil
-        if lastTeleportTargetId then
-            blockedServerIds[lastTeleportTargetId] = true
-            lastTeleportTargetId = nil
-        end
-
-        hopAttemptCount += 1
-        if hopAttemptCount > SAFE_SERVER_HOP_RETRY_LIMIT then
-            hopAttemptCount = 0
-            warn("[SERVER HOP] Batas retry teleport tercapai; menunggu siklus berikutnya.")
-            return
-        end
-
-        warn("[Server Hop] Teleport gagal:", tostring(result))
-
-        task.delay(SERVER_HOP_FAILURE_RETRY_DELAY_SECONDS, function()
-            if not hopInProgress then serverHop() end
-        end)
-    else
-        print("[Server Hop] Teleport request berhasil.")
-    end
+    return result
 end
 
 --==================================================
@@ -3826,7 +5651,7 @@ local function scan()
     -- GET BOOTH DATA
     --==================================================
 
-    local data =
+    local data, loadedListingCount, snapshotStable =
         getLoadedBoothData()
 
     if not data then
@@ -3840,8 +5665,12 @@ local function scan()
         return
     end
 
-    local loadedListingCount =
-        countListings(data)
+    loadedListingCount = tonumber(loadedListingCount) or countListings(data)
+    if snapshotStable then
+        print("[Scanner] Booth snapshot stabil:", loadedListingCount, "listing.")
+    else
+        warn("[Scanner] Snapshot tidak stabil sampai timeout; memindai snapshot terbesar yang berhasil diterima:", loadedListingCount, "listing.")
+    end
 
     local boothsByOwnerId = buildBoothIndex()
 
@@ -3872,6 +5701,7 @@ local function scan()
 
     local count = 0
     local detectedCount = 0
+    local parserErrorCount = 0
     local seenListings = {}
     local groupedListings = {}
 
@@ -3888,10 +5718,19 @@ local function scan()
 
                 count += 1
 
-                local itemKey = listing and listing.ItemKey or listing and listing.itemKey or listing and listing.Key or listing and listing.key
-                local itemType = listing and (listing.ItemType or listing.itemType or listing.Type or listing.type or listing.Category or listing.category)
-                local price = listing and (listing.Price or listing.price)
-                local listingSignature = tostring(ownerId) .. ":" .. tostring(listingId) .. ":" .. tostring(itemKey) .. ":" .. tostring(itemType) .. ":" .. tostring(price)
+                local listingData = typeof(listing) == "table" and listing or nil
+                local itemKey = listingData and (
+                    listingData.ItemKey or listingData.itemKey
+                    or listingData.Key or listingData.key
+                )
+                local itemType = listingData and (
+                    listingData.ItemType or listingData.itemType
+                    or listingData.Type or listingData.type
+                    or listingData.Category or listingData.category
+                )
+                local price = listingData and (listingData.Price or listingData.price)
+                local listingSignature = tostring(ownerId) .. ":" .. tostring(listingId)
+                    .. ":" .. tostring(itemKey) .. ":" .. tostring(itemType) .. ":" .. tostring(price)
 
                 if seenListings[listingSignature] then
                     continue
@@ -3899,15 +5738,23 @@ local function scan()
 
                 seenListings[listingSignature] = true
 
-                local result =
-                    inspectListing(
-                        ownerId,
-                        listingId,
-                        listing,
-                        boothsByOwnerId
-                    )
+                local inspectOk, result = pcall(
+                    inspectListing,
+                    ownerId,
+                    listingId,
+                    listing,
+                    boothsByOwnerId
+                )
 
-                if result then
+                if not inspectOk then
+                    parserErrorCount += 1
+                    warn(
+                        "[Scanner] Gagal memproses listing:",
+                        tostring(ownerId),
+                        tostring(listingId),
+                        tostring(result)
+                    )
+                elseif result then
 
                     detectedCount += 1
 
@@ -3969,7 +5816,8 @@ if AUTO_BUY_ENABLED
                     local webhookOk, webhookErr = pcall(function()
                         return sendAutoBuyWebhook(
                             result.itemName, result.itemType, result.itemKey,
-                            result.price, result.rap, result.profit, result.discount, ownerId
+                            result.price, result.rap, result.profit, result.discount, ownerId,
+                            result.boothClaimed, result.boothLocation, result.boothListingActive
                         )
                     end)
 
@@ -4008,6 +5856,14 @@ end
         end
     end
 
+    if count ~= loadedListingCount then
+        warn(
+            "[Scanner] Perbedaan jumlah snapshot dan iterasi:",
+            "snapshot =", loadedListingCount,
+            "| iterasi =", count
+        )
+    end
+
     --==================================================
     -- WEBHOOK PHASE
     --==================================================
@@ -4029,13 +5885,7 @@ end
         "======================================"
     )
 
-    if ENABLE_SERVER_HOP then
-        task.spawn(function()
-            serverHop()
-        end)
-    end
-
-        local webhookCount = 0
+    local webhookCount = 0
 
     for ownerId, listings
         in pairs(groupedListings) do
@@ -4141,7 +5991,16 @@ end
             -- 4. BOOSTED (terakhir)
             --==========================================
 
-            if listing.boosted then
+            local boostedIsUnderrap =
+                listing.boosted
+                and type(listing.price) == "number"
+                and type(listing.rap) == "number"
+                and type(listing.discount) == "number"
+                and listing.price < listing.rap
+                and listing.discount >= getUnderrapThreshold(listing.tierName)
+                and not listing.nuke
+
+            if boostedIsUnderrap then
 
                 if SAFE_MODE and webhookCount >= SAFE_MAX_WEBHOOKS_PER_SCAN then
                     break
@@ -4161,6 +6020,17 @@ end
                 task.wait(
                     WEBHOOK_DELAY_SECONDS
                 )
+            elseif listing.boosted and DEBUG then
+                print(
+                    "[WEBHOOK SKIP] BOOSTED bukan underrap:",
+                    listing.itemName,
+                    "| Price:",
+                    listing.price,
+                    "| RAP:",
+                    listing.rap,
+                    "| Discount:",
+                    listing.discount
+                )
             end
         end
     end
@@ -4174,8 +6044,18 @@ end
     )
 
     print(
+        "[Scanner] Listings in snapshot:",
+        loadedListingCount
+    )
+
+    print(
         "[Scanner] Listings scanned:",
         count
+    )
+
+    print(
+        "[Scanner] Listing parser errors:",
+        parserErrorCount
     )
 
     print(
@@ -4212,7 +6092,7 @@ end
             "[Scanner] Starting server hop..."
         )
 
-        preparedServerId = nil
+        -- Normal hop memakai browser internal game setelah semua webhook selesai.
         serverHop()
 
     else
@@ -4222,12 +6102,717 @@ end
         )
     end
 
-    hopAttemptCount = 0
     scanInProgress = false
 end
+
+--// LOAD AUTO REJOIN BEFORE SCANNING
+-- Menangani disconnect/kick dan Error 279 saat perpindahan server.
+-- Untuk 279, script mencoba tombol Retry lebih dulu. Jika prompt tetap muncul,
+-- script pindah ke JobId publik lain agar tidak berhenti di loading screen.
+do
+	local AUTO_REJOIN_VERSION = 9
+	local previousState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
+
+	if
+		previousState
+		and previousState.Alive
+		and previousState.Version == AUTO_REJOIN_VERSION
+		and previousState.JobId == game.JobId
+	then
+		print("[AUTO REJOIN] sudah aktif untuk server ini")
+	else
+		-- Bersihkan listener versi sebelumnya saat file dijalankan ulang.
+		if previousState then
+			previousState.Alive = false
+			for _, connection in ipairs(previousState.Connections or {}) do
+				pcall(function()
+					connection:Disconnect()
+				end)
+			end
+		end
+
+		local PlayersService = game:GetService("Players")
+		local TeleportService = game:GetService("TeleportService")
+		local CoreGui
+		local GuiService = game:GetService("GuiService")
+		local LogService = game:GetService("LogService")
+
+		-- CoreGui kadang belum bisa diakses oleh executor saat script mulai.
+		-- Jangan hentikan script utama; watcher prompt akan mencoba mengambilnya lagi.
+		local function resolveCoreGui()
+			if CoreGui then
+				return CoreGui
+			end
+
+			local success, service = pcall(function()
+				return game:GetService("CoreGui")
+			end)
+			if success and service then
+				CoreGui = service
+			end
+			return CoreGui
+		end
+
+		resolveCoreGui()
+		local LocalPlayer = PlayersService.LocalPlayer
+		local PlaceId = game.PlaceId
+		local VirtualInputManager
+		local VirtualUser
+
+		pcall(function()
+			VirtualInputManager = game:GetService("VirtualInputManager")
+		end)
+		pcall(function()
+			VirtualUser = game:GetService("VirtualUser")
+		end)
+
+		local state = {
+			Alive = true,
+			Attempts = 0,
+			ButtonAttempts = 0,
+			Connections = {},
+			FreshServerWorkerRunning = false,
+			JobId = game.JobId,
+			LastSearchMessage = nil,
+			NextAttemptAt = 0,
+			PromptRecoveryRunning = false,
+			Rejoining = false,
+			ServerSearch = createPublicServerSearch(),
+			TargetServer = nil,
+			Version = AUTO_REJOIN_VERSION,
+			WatchedPrompts = setmetatable({}, { __mode = "k" }),
+		}
+		globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE = state
+
+		local ERROR_PATTERNS = {
+			"error code: 267",
+			"error code 267",
+			"error code: 277",
+			"error code 277",
+			"error code: 279",
+			"error code 279",
+			"connection failed",
+			"failed to connect to the experience",
+			"failed to connect",
+			"no response from server",
+			"please try again",
+			"connection lost",
+			"lost connection",
+			"server kick message",
+			"you were kicked",
+			"kicked from this experience",
+			"server shutdown",
+		}
+
+		local RETRY_BUTTON_NAMES = {
+			["retry"] = true,
+			["reconnect"] = true,
+			["connect"] = true,
+			["try again"] = true,
+			["coba lagi"] = true,
+			["sambungkan kembali"] = true,
+		}
+
+		local function trackConnection(connection)
+			table.insert(state.Connections, connection)
+			return connection
+		end
+
+		local function containsConnectionError(value)
+			local lower = string.lower(tostring(value or ""))
+			for _, pattern in ipairs(ERROR_PATTERNS) do
+				if string.find(lower, pattern, 1, true) then
+					return true, lower
+				end
+			end
+			return false, lower
+		end
+
+		local function isVisible(instance)
+			if not instance or not instance.Parent then
+				return false
+			end
+
+			local visible = true
+			pcall(function()
+				local current = instance
+				while current and current ~= CoreGui do
+					if current:IsA("GuiObject") and not current.Visible then
+						visible = false
+						break
+					end
+					if current:IsA("LayerCollector") and not current.Enabled then
+						visible = false
+						break
+					end
+					current = current.Parent
+				end
+			end)
+			return visible
+		end
+
+		local function readObjectText(object)
+			local text = ""
+			pcall(function()
+				if
+					object:IsA("TextLabel")
+					or object:IsA("TextButton")
+					or object:IsA("TextBox")
+				then
+					text = tostring(object.Text or "")
+				end
+			end)
+			return text
+		end
+
+		local function trimLower(value)
+			return string.lower(tostring(value or "")):gsub("^%s+", ""):gsub("%s+$", "")
+		end
+
+		local function getButtonText(button)
+			if not button then
+				return ""
+			end
+
+			local directText = readObjectText(button)
+			if directText ~= "" then
+				return trimLower(directText)
+			end
+
+			for _, descendant in ipairs(button:GetDescendants()) do
+				if
+					descendant:IsA("TextLabel")
+					or descendant:IsA("TextButton")
+					or descendant:IsA("TextBox")
+				then
+					local nestedText = readObjectText(descendant)
+					if nestedText ~= "" then
+						return trimLower(nestedText)
+					end
+				end
+			end
+			return ""
+		end
+
+		local function collectPromptText(root)
+			if not root then
+				return ""
+			end
+
+			local parts = {}
+			local rootText = readObjectText(root)
+			if rootText ~= "" then
+				table.insert(parts, rootText)
+			end
+
+			for _, descendant in ipairs(root:GetDescendants()) do
+				if isVisible(descendant) then
+					local text = readObjectText(descendant)
+					if text ~= "" then
+						table.insert(parts, text)
+					end
+				end
+			end
+			return table.concat(parts, " | ")
+		end
+
+		local function findRetryButton(root)
+			if not root then
+				return nil, nil
+			end
+
+			local objects = { root }
+			for _, descendant in ipairs(root:GetDescendants()) do
+				table.insert(objects, descendant)
+			end
+
+			for _, object in ipairs(objects) do
+				if object:IsA("GuiButton") and isVisible(object) then
+					local buttonText = getButtonText(object)
+					if RETRY_BUTTON_NAMES[buttonText] then
+						return object, buttonText
+					end
+				end
+			end
+			return nil, nil
+		end
+
+		local function findConnectionPrompt()
+			local coreGui = resolveCoreGui()
+			if not coreGui then
+				return nil, nil, nil, nil
+			end
+
+			local roots = {}
+			pcall(function()
+				for _, name in ipairs({
+					"ErrorPrompt",
+					"RobloxKickScreen",
+					"PromptOverlay",
+					"promptOverlay",
+					"ErrorFrame",
+				}) do
+					local found = coreGui:FindFirstChild(name, true)
+					if found then
+						table.insert(roots, found)
+					end
+				end
+			end)
+
+			for _, root in ipairs(roots) do
+				if isVisible(root) then
+					local promptText = collectPromptText(root)
+					local matched = containsConnectionError(promptText)
+					if matched then
+						local retryButton, buttonText = findRetryButton(root)
+						return root, promptText, retryButton, buttonText
+					end
+				end
+			end
+
+			-- Fallback untuk layout CoreGui yang nama frame-nya berubah.
+			local descendants = {}
+			pcall(function()
+				descendants = coreGui:GetDescendants()
+			end)
+			for _, object in ipairs(descendants) do
+				if
+					(
+						object:IsA("TextLabel")
+						or object:IsA("TextButton")
+						or object:IsA("TextBox")
+					)
+					and isVisible(object)
+				then
+					local text = readObjectText(object)
+					local matched = containsConnectionError(text)
+					if matched then
+						local current = object
+						while current and current.Parent ~= coreGui do
+							current = current.Parent
+						end
+						local root = current or object
+						local retryButton, buttonText = findRetryButton(root)
+						return root, text, retryButton, buttonText
+					end
+				end
+			end
+			return nil, nil, nil, nil
+		end
+
+		local function pressGuiButton(button)
+			if not button or not isVisible(button) then
+				return false
+			end
+
+			local attempted = false
+			local position = button.AbsolutePosition
+			local size = button.AbsoluteSize
+			local centerX = position.X + size.X / 2
+			local centerY = position.Y + size.Y / 2
+
+			pcall(function()
+				GuiService.SelectedObject = button
+			end)
+			pcall(function()
+				button:Activate()
+				attempted = true
+			end)
+
+			if firesignal then
+				pcall(function()
+					firesignal(button.Activated)
+					firesignal(button.MouseButton1Down)
+					firesignal(button.MouseButton1Up)
+					firesignal(button.MouseButton1Click)
+					attempted = true
+				end)
+			end
+
+			if getconnections then
+				pcall(function()
+					for _, signal in ipairs({ button.Activated, button.MouseButton1Click }) do
+						for _, connection in ipairs(getconnections(signal)) do
+							if connection and type(connection.Fire) == "function" then
+								connection:Fire()
+								attempted = true
+							end
+						end
+					end
+				end)
+			end
+
+			if VirtualInputManager then
+				pcall(function()
+					VirtualInputManager:SendMouseMoveEvent(centerX, centerY, game)
+					VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 0)
+					task.wait(0.08)
+					VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 0)
+					VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+					task.wait(0.05)
+					VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+					attempted = true
+				end)
+			end
+
+			if VirtualUser then
+				pcall(function()
+					local point = Vector2.new(centerX, centerY)
+					local cameraCFrame = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+					VirtualUser:Button1Down(point, cameraCFrame)
+					task.wait(0.08)
+					VirtualUser:Button1Up(point, cameraCFrame)
+					attempted = true
+				end)
+			end
+			return attempted
+		end
+
+		local function clearErrorPrompt()
+			pcall(function()
+				GuiService:ClearError()
+			end)
+		end
+
+		-- Worker server baru. Dipakai setelah tombol Retry tidak berhasil atau
+		-- ketika disconnect tidak menyediakan tombol Retry.
+		local function startFreshServerWorker(reason)
+			if state.FreshServerWorkerRunning or not state.Alive then
+				return
+			end
+
+			state.Rejoining = true
+			state.FreshServerWorkerRunning = true
+			state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
+			warn("[AUTO REJOIN] pindah ke server lain:", reason or "unknown")
+
+			task.spawn(function()
+				local searchesWithoutTarget = 0
+				while state.Alive and game.JobId == state.JobId do
+					if os.clock() >= state.NextAttemptAt then
+						if not state.TargetServer then
+							local target, searchMessage = getNextUnvisitedPublicServer(
+								state.ServerSearch,
+								PlaceId,
+								state.JobId
+							)
+							if target then
+								target.Attempts = 0
+								state.TargetServer = target
+								state.LastSearchMessage = nil
+								searchesWithoutTarget = 0
+								print("[AUTO REJOIN] target server baru:", target.JobId)
+							else
+								searchesWithoutTarget += 1
+								if searchMessage ~= state.LastSearchMessage then
+									state.LastSearchMessage = searchMessage
+									warn("[AUTO REJOIN] pencarian server:", searchMessage)
+								end
+							end
+						end
+
+						local target = state.TargetServer
+						if target then
+							state.Attempts += 1
+							target.Attempts += 1
+							state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
+							clearErrorPrompt()
+							print("[AUTO REJOIN] percobaan teleport", state.Attempts)
+
+							local ok, teleportError = pcall(function()
+								TeleportService:TeleportToPlaceInstance(
+									target.PlaceId,
+									target.JobId,
+									LocalPlayer
+								)
+							end)
+							if not ok then
+								warn("[AUTO REJOIN] teleport gagal:", teleportError)
+								state.TargetServer = nil
+								state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
+							elseif target.Attempts >= 2 then
+								-- Teleport tidak error tetapi JobId tidak berpindah. Jangan terus
+								-- mengulang server yang sama karena ini sering berakhir dengan 279.
+								warn("[AUTO REJOIN] target tidak merespons; mencoba server berikutnya")
+								state.TargetServer = nil
+								state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
+							end
+						elseif searchesWithoutTarget >= 4 then
+							-- Fallback terakhir ketika daftar server publik sedang gagal dibaca.
+							searchesWithoutTarget = 0
+							state.NextAttemptAt = os.clock() + 8
+							clearErrorPrompt()
+							pcall(function()
+								TeleportService:Teleport(PlaceId, LocalPlayer)
+							end)
+						else
+							state.NextAttemptAt = os.clock() + 3
+						end
+					end
+					task.wait(0.2)
+				end
+				state.FreshServerWorkerRunning = false
+			end)
+		end
+
+		-- Khusus Error 279/Connection Failed: tekan Retry maksimal dua kali.
+		-- Jika masih gagal, jangan menekan Retry selamanya; pilih server lain.
+		local function recoverConnectionPrompt(reason)
+			clearNormalHopPending()
+			if state.PromptRecoveryRunning or not state.Alive then
+				return
+			end
+
+			state.PromptRecoveryRunning = true
+			state.Rejoining = true
+			warn("[AUTO REJOIN] connection prompt:", reason or "unknown")
+
+			task.spawn(function()
+				for attempt = 1, 2 do
+					if not state.Alive or game.JobId ~= state.JobId then
+						state.PromptRecoveryRunning = false
+						return
+					end
+
+					local prompt, promptText, retryButton, buttonText = findConnectionPrompt()
+					if not prompt then
+						-- Prompt bisa muncul beberapa frame setelah log/ErrorMessageChanged.
+						task.wait(1)
+						prompt, promptText, retryButton, buttonText = findConnectionPrompt()
+					end
+
+					if retryButton then
+						state.ButtonAttempts += 1
+						local pressed = pressGuiButton(retryButton)
+						print(
+							"[AUTO REJOIN] tombol",
+							tostring(buttonText or "Retry"),
+							pressed and "ditekan" or "gagal ditekan",
+							"(" .. tostring(attempt) .. "/2)"
+						)
+					else
+						warn(
+							"[AUTO REJOIN] tombol Retry tidak ditemukan:",
+							tostring(promptText or ""):sub(1, 160)
+						)
+					end
+
+					-- Beri waktu cukup pada Retry untuk memulai koneksi baru.
+					task.wait(7)
+					if game.JobId ~= state.JobId then
+						state.PromptRecoveryRunning = false
+						return
+					end
+
+					local remainingPrompt = findConnectionPrompt()
+					if not remainingPrompt then
+						-- Prompt menghilang biasanya berarti Retry sedang masuk server.
+						-- Tunggu sebentar; bila DataModel tetap tidak berpindah, gunakan
+						-- server baru agar tidak macet pada loading hitam.
+						task.wait(8)
+						if game.JobId ~= state.JobId or not state.Alive then
+							state.PromptRecoveryRunning = false
+							return
+						end
+						local promptAfterWait = findConnectionPrompt()
+						if not promptAfterWait then
+							-- Retry sudah diterima. Script lama akan hilang saat server baru
+							-- selesai dimuat; jangan memulai dua teleport bersamaan.
+							state.PromptRecoveryRunning = false
+							return
+						end
+					end
+				end
+
+				state.PromptRecoveryRunning = false
+				startFreshServerWorker("Retry gagal mengatasi Error 279")
+			end)
+		end
+
+		local function handleConnectionSignal(reason)
+			local prompt = findConnectionPrompt()
+			if prompt then
+				recoverConnectionPrompt(reason)
+			else
+				-- Kick/disconnect tertentu tidak membuat prompt yang dapat diklik.
+				startFreshServerWorker(reason)
+			end
+		end
+
+		local function watchErrorPrompt(prompt, newlyAdded)
+			if state.WatchedPrompts[prompt] then
+				return
+			end
+			state.WatchedPrompts[prompt] = true
+
+			if prompt:IsA("GuiObject") then
+				trackConnection(prompt:GetPropertyChangedSignal("Visible"):Connect(function()
+					if state.Alive and isVisible(prompt) then
+						local promptText = collectPromptText(prompt)
+						local matched = containsConnectionError(promptText)
+						if matched then
+							recoverConnectionPrompt("ErrorPrompt terlihat")
+						end
+					end
+				end))
+			end
+
+			task.defer(function()
+				if state.Alive and prompt.Parent and (newlyAdded or isVisible(prompt)) then
+					local promptText = collectPromptText(prompt)
+					local matched = containsConnectionError(promptText)
+					if matched then
+						recoverConnectionPrompt("ErrorPrompt terdeteksi")
+					end
+				end
+			end)
+		end
+
+		-- Listener langsung pada promptOverlay.
+		task.spawn(function()
+			local coreGui
+			for _ = 1, 30 do
+				if not state.Alive then
+					return
+				end
+				coreGui = resolveCoreGui()
+				if coreGui then
+					break
+				end
+				task.wait(1)
+			end
+
+			if not coreGui then
+				warn("[AUTO REJOIN] CoreGui tidak bisa diakses; memakai GuiService/polling")
+				return
+			end
+
+			local promptGui
+			pcall(function()
+				promptGui = coreGui:FindFirstChild("RobloxPromptGui")
+					or coreGui:WaitForChild("RobloxPromptGui", 30)
+			end)
+			if not promptGui or not state.Alive then
+				warn("[AUTO REJOIN] RobloxPromptGui tidak ditemukan; memakai polling")
+				return
+			end
+
+			local promptOverlay = promptGui:FindFirstChild("promptOverlay")
+				or promptGui:WaitForChild("promptOverlay", 30)
+			if not promptOverlay or not state.Alive then
+				warn("[AUTO REJOIN] promptOverlay tidak ditemukan; memakai polling")
+				return
+			end
+
+			trackConnection(promptOverlay.DescendantAdded:Connect(function(descendant)
+				if descendant.Name == "ErrorPrompt" or descendant:IsA("GuiButton") then
+					watchErrorPrompt(descendant, true)
+				end
+			end))
+
+			local existingPrompt = promptOverlay:FindFirstChild("ErrorPrompt", true)
+			if existingPrompt then
+				watchErrorPrompt(existingPrompt, false)
+			end
+			print("[AUTO REJOIN] prompt watcher ready")
+		end)
+
+		-- Polling menutup race ketika ErrorPrompt sudah ada sebelum listener aktif.
+		task.spawn(function()
+			while state.Alive and game.JobId == state.JobId do
+				local prompt, promptText = findConnectionPrompt()
+				if prompt then
+					recoverConnectionPrompt(
+						"polling: " .. tostring(promptText or ""):sub(1, 120)
+					)
+				end
+				task.wait(0.5)
+			end
+		end)
+
+		-- ErrorMessageChanged menangkap 279 meskipun layout CoreGui berubah.
+		pcall(function()
+			trackConnection(GuiService.ErrorMessageChanged:Connect(function()
+				task.defer(function()
+					local message = ""
+					pcall(function()
+						message = GuiService:GetErrorMessage()
+					end)
+					local matched, lower = containsConnectionError(message)
+					if matched then
+						task.wait(0.2)
+						handleConnectionSignal("GuiService: " .. lower:sub(1, 140))
+					end
+				end)
+			end))
+		end)
+
+		-- Deteksi dari log Roblox, termasuk Error Code 279.
+		pcall(function()
+			trackConnection(LogService.MessageOut:Connect(function(message)
+				local matched, lower = containsConnectionError(message)
+				if matched then
+					task.defer(function()
+						task.wait(0.2)
+						handleConnectionSignal("log: " .. lower:sub(1, 140))
+					end)
+				end
+			end))
+		end)
+
+		trackConnection(LocalPlayer.AncestryChanged:Connect(function(_, parent)
+			if not parent then
+				if isNormalHopPending() then
+					print("[AUTO REJOIN] AncestryChanged diabaikan; normal hop sedang berjalan.")
+				else
+					startFreshServerWorker("LocalPlayer dikeluarkan")
+				end
+			end
+		end))
+
+		trackConnection(PlayersService.PlayerRemoving:Connect(function(player)
+			if player == LocalPlayer then
+				if isNormalHopPending() then
+					print("[AUTO REJOIN] PlayerRemoving diabaikan; normal hop sudah dimulai.")
+				else
+					startFreshServerWorker("PlayerRemoving")
+				end
+			end
+		end))
+
+		-- Kegagalan teleport asynchronous: buang target lama dan pilih JobId lain.
+		trackConnection(TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+			if player ~= LocalPlayer then
+				return
+			end
+
+			warn(
+				"[AUTO REJOIN] TeleportInitFailed:",
+				tostring(teleportResult),
+				tostring(errorMessage or "")
+			)
+			clearNormalHopPending()
+			state.TargetServer = nil
+			state.Rejoining = true
+			if teleportResult == Enum.TeleportResult.Flooded then
+				state.NextAttemptAt = os.clock() + 15
+			else
+				state.NextAttemptAt = os.clock() + TELEPORT_DELAY_SECONDS
+			end
+			startFreshServerWorker("TeleportInitFailed")
+		end))
+
+		print("[AUTO REJOIN 267/277/279] loaded v" .. AUTO_REJOIN_VERSION)
+	end
+end
+
 
 --==================================================
 -- RUN
 --==================================================
+
+if not ensureRelayAccessKey() then
+    warn("[WEBHOOK RELAY] Access Key belum dimasukkan. Scanner tetap berjalan, tetapi notifikasi webhook tidak akan terkirim.")
+end
 
 scan()
