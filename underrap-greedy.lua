@@ -44,7 +44,14 @@ local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local Workspace = game:GetService("Workspace")
 
+
 local LocalPlayer = Players.LocalPlayer
+
+-- Tunggu sampai LocalPlayer tersedia
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
 
 -- Random seed berbeda berdasarkan akun dan waktu eksekusi
 local serverRandomSeed = (
