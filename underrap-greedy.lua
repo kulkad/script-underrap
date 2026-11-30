@@ -271,7 +271,7 @@ local AUTO_BUY_LIST = {
     ["Final Phase"] = 70, 
     ["Corrupted Loveblade"] = 70, 
     ["Purity Blade"] = 70, 
-    ["Rose Gift"] = 800, 
+    ["Rose Gift"] = 500, 
     ["Trust Fall"] = 150, 
     ["Dansen"] = 80, 
     ["Hazy Katana"] = 70, 
@@ -347,14 +347,14 @@ local ENABLE_SERVER2_HOP_WAIT = false -- ⬅️ true kalau mau nunggu S2 kelar s
 --==================================================
 
 local WEBHOOKS = {
-    LOW = "https://discord.com/api/webhooks/1556249938407464963/zr5Z8SPJY1tFABQKMcbY0vteotNb6mhxjcwsroIHL1dPJp68FWhyyL5mILbZU1j0RLWy",
-    MID = "https://discord.com/api/webhooks/1556250029205749860/ScUkJ3cH4IpFMHMgc2ihJ7wGKayC3T47krgcWKz6zWifc8tgJbxAoTrVRiJCCHw1aZm4",
-    HIGH = "https://discord.com/api/webhooks/1556250100731224104/Rc91SXAbnTedssiATPaSkiMzW1avSmsRBtg93l_-l-aaAZH5ehlQi17t9WG0fsVooMOg",
-    ["100K+"] = "https://discord.com/api/webhooks/1556250154380820551/4OvR-52MskIR7PFc1WxKbgJhQk359klE2iSFVa5xMtR9oDukCW-G5UcRVnibuRdF60_T",
-    BOOSTED = "https://discord.com/api/webhooks/1556250203961561088/er_A0xeXlsR3kcZ6yU94w9CkSwd-mQRSqqqjY1elr6ltQBZ2YI47M_NN413PPgjtpj8y",
-    NUKE = "https://discord.com/api/webhooks/1556250250014883923/2qUm0VbDB8pWF0XHMZnwYjtKfqj9PlS4GlpglLe8woiAzlnMvf995Q2Wsg6uQ8Olbbld",
-    DEEP_UNDERRAP = "https://discord.com/api/webhooks/1556250301286322211/w9z4F5MuyxamX9uHtYDFqhckowf37uhJI0nqiyex-UghxMnN9y48vFzjRW0fV7VzHRo7",
-    AUTO_BUY = "https://discord.com/api/webhooks/1556250385511882853/egiraUPm5EvO8GrPVUbgD3hvRRpW7_xPxu2vatqDVgyg8MvDSrQoZvi5n9yLLPXb_8Qf",
+    	LOW = "https://discord.com/api/webhooks/1575960903801643133/BFJIRVXPnVxAuGE2IwXD6IO5JRQXY0ZDAGNDLHFWXSOnlTj4dhRvxo_xXajT1gw1vJKb",
+        MID = "https://discord.com/api/webhooks/1575961198829117550/q5Z7M-q7R5AapL9rsVcbvjQ7KVzSxksMRobB8rOFEyTY_uK0kC_tsSGfs4sidFSYqVUE",
+        HIGH = "https://discord.com/api/webhooks/1575961248523354112/sh0WXPHpTh2yZPTzZOtZdPXOXZBjq24qe3qoME9PFqIyHw9B26oJ7o1ucDLSZaExFUOo",
+        ["100K+"] = "https://discord.com/api/webhooks/1575961310074503318/C9hOZNxqz_s5heEwIozNGO7yTN8r-8SY97jzVYPNHVkkocDU4YxEWtWNGwRjn01XKlhN",
+        BOOSTED = "https://discord.com/api/webhooks/1575961363199566006/NFNMZZkeapumJE_DyjqInsHl6W83-uphjxm3cTxW2wh6NLeCJWRRjF-fHMDtXPP47W5w",
+        NUKE = "https://discord.com/api/webhooks/1575961419206098986/hAHH5sgNs71VEatchzDw7YL8XyZLf7Oo9JnCPgBuYBshebyWet5CoIjEtTRH7scO-T-y",
+        DEEP_UNDERRAP = "https://discord.com/api/webhooks/1575961477624500354/bVTFYTiXFhxPl9q_KGAFAuKytoI9n6Oep1oJ3C3fruRBoaJbvSircbonQ8fzBjTaDuKO",
+        AUTO_BUY = "https://discord.com/api/webhooks/1575961546851360948/Fpn5FeNbzU_w4j5E5BIT5_AVPWkiro_FiR-yIm9NNDxdlMZx9yfn40bJ5ybn7qAs9vfF",
 }
 
 -- Alias biar kode lama yang pakai `AUTO_BUY_LIST[itemName]` tetep jalan
@@ -369,22 +369,16 @@ print("[Scanner] ✅ Loaded - Auto Buy " .. (AUTO_BUY_ENABLED and "ON" or "OFF")
 local BOOSTED_ITEMS = {
     ["Coconut Failure"] = true,
     ["Sword of Order"] = true,
-    ["Chroma Fortune Cleaver"] = true,
     ["Glacial Blade"] = true,
-    ["Dual Axolotl Blade"] = true,
     ["Yin Yang Katana"] = true,
     ["Radiant Duckling Explosion"] = true,
     ["Fragmented Wallblade"] = true,
     ["Tidewither"] = true,
     ["Zodiac Parasol"] = true,
     ["Starlight Axe"] = true,
-    ["Ranked Season 15 Top 200"] = true,
     ["Serene Blade"] = true,
     ["Chroma Blade Emote"] = true,
-    ["Neon Tempest"] = true,
-    ["Shatterflight Bird Explosion"] = true,
     ["Sakura Katana"] = true,
-    ["Sugarcoated Saber"] = true,
     ["Ryuzakura Katana Explosion"] = true,
     ["Ryuzakura Katana Emote"] = true,
     ["Verdant Thorn Blade"] = true,
@@ -403,9 +397,7 @@ local BOOSTED_ITEMS = {
     ["Shackled Celestial"] = true,
     ["Ranked Season 18 Top 200"] = true,
     ["Ranked Season 19 Top 200"] = true,
-    ["King Blade"] = true,
     ["Hallow's Edge"] = true,
-    ["Yin Yang Scythe"] = true,
     ["Divinity Blade"] = true,
     ["Chrono's Descent"] = true,
     ["Eclipse Gleam"] = true,
@@ -415,7 +407,6 @@ local BOOSTED_ITEMS = {
     ["Aetherial Azure Katana"] = true,
     ["Titanbreaker Zweilhander"] = true,
     ["Eclipse Warden"] = true,
-    ["Bloom Shuriken"] = true,
     ["Ranked Season 4 Top 100 Sword"] = true,
     ["Ether Blade"] = true,
     ["Frosted Cards"] = true,
@@ -449,7 +440,6 @@ local BOOSTED_ITEMS = {
     ["Sakura Scythe"] = true,
     ["Prismatic Harvester"] = true,
     ["Infinite Blade"] = true,
-    ["Witch's Broom"] = true,
     ["Spring Slicer"] = true,
     ["Dual Shadow Kunai"] = true,
     ["Masked Horror Blade"] = true,
@@ -475,8 +465,6 @@ local BOOSTED_ITEMS = {
     ["Ocean Surfer"] = true,
     ["Knighthood"] = true,
     ["Prismatic Gem Blade"] = true,
-    ["Royal Throne"] = true,
-    ["Gravebone Scythe"] = true,
     ["Blackhole Gauntlets"] = true,
     ["Onyx Katana"] = true,
     ["Pastel Spear"] = true,
@@ -544,7 +532,6 @@ local BOOSTED_ITEMS = {
     ["Plasma Gauntlets"] = true,
     ["Crystal Hammer"] = true,
     ["Void Scythe"] = true,
-    ["Inferno Lance"] = true,
     ["Inferno Katana"] = true,
     ["Water Slasher"] = true,
     ["Reborn Wings Blade"] = true,
@@ -577,7 +564,6 @@ local BOOSTED_ITEMS = {
     ["Heart Blade"] = true,
     ["Serpent's Coreplosion"] = true,
     ["Blizzard Slayer"] = true,
-    ["Zeus' Lightning"] = true,
     ["Dual Lucky Fan"] = true,
     ["Wispwind Reaper"] = true,
     ["Hero of Hope Saber"] = true,
@@ -616,13 +602,9 @@ local BOOSTED_ITEMS = {
     ["New Years Slicer"] = true,
     ["Dual Frosted Gleam"] = true,
     ["Ranked Season 20 Champion"] = true,
-    ["Dual Sakura Fan"] = true,
-    ["Frog"] = true,
-    ["Y2K Blade"] = true,
     ["Dual Aurum Etherius"] = true,
     ["Inferno Greatscythe"] = true,
     ["Awakened Winter's Touch"] = true,
-    ["Fire Dragon"] = true,
     ["Peachborne Blade"] = true,
     ["Lumina Spear"] = true,
     ["Frozen Doomblade"] = true,
@@ -757,7 +739,6 @@ local BOOSTED_ITEMS = {
     ["Clockwork Blueblade"] = true,
     ["Cloud Sword"] = true,
     ["Coconut Crusher"] = true,
-    ["Coral Greatsword"] = true,
     ["Corrupted Bow"] = true,
     ["Corrupted Frostblade"] = true,
     ["Crimson Katana"] = true,
@@ -797,7 +778,6 @@ local BOOSTED_ITEMS = {
     ["Emberfang Blade"] = true,
     ["Enchanted Greatsword"] = true,
     ["England Football"] = true,
-    ["Evil Runics Blade"] = true,
     ["Eternal Shield"] = true,
     ["Fallen Cherub's Blade"] = true,
     ["Festive Chakram"] = true,
@@ -888,7 +868,6 @@ local BOOSTED_ITEMS = {
     ["Riftflare Blade"] = true,
     ["Santa's Wrecker"] = true,
     ["Savior Greatsword"] = true,
-    ["Sci Fi Blade"] = true,
     ["Shadow Cards"] = true,
     ["Skullsplitter"] = true,
     ["Silk Divinity Blade"] = true,
@@ -998,11 +977,9 @@ ForceBoost = {
 ["Skeleton Dance"] = true,
 ["Riftflare Blade"] = true,
 ["Blue Bunny Katana"] = true,
-["Kitsune"] = true,
 ["Ranked Season 12 Top 50"] = true,
 ["Sandstorm Slasher"] = true,
 ["Blossom Dragon"] = true,
-["Kingdom Blade"] = true,
 ["Dual Chroma Blasters"] = true,
 ["Solblade Sentinel"] = true,
 ["Celestial Dawn Blade"] = true,
@@ -1013,7 +990,6 @@ ForceBoost = {
 ["Blossom Blade"] = true,
 ["Blade of the Fallen King"] = true,
 ["Dual Wispwind Reaper"] = true,
-["Chroma DJ"] = true,
 ["Ranked Season 13 Top 200"] = true,
     ["Zeus' Lightning (Finisher)"] = true,
     ["Rose Wand"] = true,
@@ -1047,9 +1023,12 @@ end
 
 local NUKE_ITEMS = {
     ["Eternal Piercer"] = 31500,
-    ["Rose gift"] = 11700,
+    ["Rose Gift"] = 11700,
+    ["Valentine Hearts"] = 11500,
     ["Eternum Galepiercer"] = 9000,
     ["Blossom Katana"] = 6300,
+    ["Montagem Miau"] = 7600,
+    ["Rabiscada"] = 1700,
     ["Brutality Affection Bat"] = 7300,
     ["Zombie Slide"] = 110000,
 }
@@ -1059,7 +1038,7 @@ local NUKE_ITEMS = {
 --==================================================
 
 local RAP_TIERS = {
-    { Name = "LOW", Min = 300, Max = 3000 },
+    { Name = "LOW", Min = 200, Max = 3000 },
     { Name = "MID", Min = 3001, Max = 9999 },
     { Name = "HIGH", Min = 10000, Max = 99999 },
     { Name = "100K+", Min = 100000, Max = math.huge },
@@ -4463,11 +4442,6 @@ local buyerAvatarUrl = getOwnerAvatarUrl(lp.UserId)
                 inline = true,
             },
             {
-                name = "Booth Status",
-                value = boothClaimed and "✅ Claimed" or "❌ Unclaim",
-                inline = true,
-            },
-            {
                 name = "Booth Location",
                 value = boothClaimed
                     and tostring(boothLocation or "Lokasi booth tidak terdeteksi")
@@ -4977,16 +4951,67 @@ end
 -- Sistem normal hop memakai RefreshServerBrowser/ServerBrowserTeleport.
 -- Public Server API dipakai oleh auto-rejoin saat koneksi/teleport bermasalah.
 --==================================================
+
+-- ==================================================
+-- [PATCH] Aturan pemilihan server saat hop
+-- ==================================================
+local MAX_SERVER_PING_MS      = 500   -- skip server dengan ping >= 500ms (kalau info ping tersedia)
+local PREFERRED_MIN_PLAYERS   = 7     -- target utama
+local FALLBACK_MIN_PLAYERS    = 5     -- target fallback
+local LOWPOP_ACCEPT_CHANCE    = 0.30  -- 30% kesempatan nerima server <5 player (biar "sesekali")
+-- ==================================================
+
 local SERVER_HISTORY_FILE = "underap_server_history.json"
 local SERVER_HISTORY_FILE_AVAILABLE =
 	type(readfile) == "function"
 	and type(writefile) == "function"
+
+-- ==================================================
+-- [PATCH] Reset riwayat server tiap 7 menit
+-- ==================================================
+local HOP_HISTORY_RESET_SECONDS = 20 * 60
+local HOP_RESET_AT_FILE = "underap_hop_reset_at.txt"
+
+local function maybeResetServerHistory()
+	if type(readfile) ~= "function" or type(writefile) ~= "function" then
+		return
+	end
+
+	local now = os.time()
+	local lastResetAt = 0
+
+	if type(isfile) == "function" then
+		local ok, exists = pcall(isfile, HOP_RESET_AT_FILE)
+		if ok and exists then
+			local okRead, content = pcall(readfile, HOP_RESET_AT_FILE)
+			if okRead then
+				lastResetAt = tonumber(content) or 0
+			end
+		end
+	end
+
+	if lastResetAt <= 0 then
+		pcall(writefile, HOP_RESET_AT_FILE, tostring(now))
+		return
+	end
+
+	if now - lastResetAt >= HOP_HISTORY_RESET_SECONDS then
+		globalEnvironment.__UNDERAP_SERVER_HISTORY = {}
+		pcall(function()
+			writefile(SERVER_HISTORY_FILE, "[]")
+		end)
+		pcall(writefile, HOP_RESET_AT_FILE, tostring(now))
+		print("[SERVER HISTORY] 🔄 Riwayat server di-reset (interval 7 menit)")
+	end
+end
+-- ==================================================
 
 if not SERVER_HISTORY_FILE_AVAILABLE then
 	warn("[SERVER HISTORY] File API tidak lengkap; riwayat hanya bertahan selama global environment executor masih hidup.")
 end
 
 local function loadServerHistory()
+	maybeResetServerHistory()   -- <-- [PATCH] reset tiap 7 menit
 	local history = {}
 	local seen = {}
 
@@ -5129,20 +5154,59 @@ local function createPublicServerSearch()
 end
 
 local function takeQueuedPublicServer(search, visited, currentJobId)
-	while #search.Queue > 0 do
-		local index = math.random(1, #search.Queue)
-		local candidate = table.remove(search.Queue, index)
-		search.Queued[candidate.JobId] = nil
-		if
-			candidate.JobId ~= currentJobId
+	-- [PATCH] Pilih server berdasarkan tier: 7+ > 5-6 > (<5 dengan chance)
+	local preferred = {}
+	local fallback  = {}
+	local lowpop    = {}
+
+	for index, candidate in ipairs(search.Queue) do
+		if candidate.JobId ~= currentJobId
 			and not visited[candidate.JobId]
 			and not search.Attempted[candidate.JobId]
 		then
-			search.Attempted[candidate.JobId] = true
-			return candidate
+			local playing = tonumber(candidate.Playing) or 0
+			if playing >= PREFERRED_MIN_PLAYERS then
+				table.insert(preferred, index)
+			elseif playing >= FALLBACK_MIN_PLAYERS then
+				table.insert(fallback, index)
+			else
+				table.insert(lowpop, index)
+			end
 		end
 	end
-	return nil
+
+	local chosenIndex
+	local chosenTier
+	if #preferred > 0 then
+		chosenIndex = preferred[math.random(1, #preferred)]
+		chosenTier = "7+"
+	elseif #fallback > 0 then
+		chosenIndex = fallback[math.random(1, #fallback)]
+		chosenTier = "5-6"
+	elseif #lowpop > 0 and math.random() < LOWPOP_ACCEPT_CHANCE then
+		chosenIndex = lowpop[math.random(1, #lowpop)]
+		chosenTier = "<5 (jarang)"
+	end
+
+	if not chosenIndex then
+		return nil
+	end
+
+	local candidate = table.remove(search.Queue, chosenIndex)
+	search.Queued[candidate.JobId] = nil
+	search.Attempted[candidate.JobId] = true
+
+	if DEBUG then
+		print(string.format(
+			"[SERVER HOP] Pilih server tier %s | JobId: %s | players: %d | ping: %s",
+			chosenTier,
+			tostring(candidate.JobId),
+			tonumber(candidate.Playing) or 0,
+			candidate.Ping and tostring(candidate.Ping) or "?"
+		))
+	end
+
+	return candidate
 end
 
 local function restartExhaustedPublicServerSearch(search, currentJobId)
@@ -5196,7 +5260,12 @@ local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
 			local jobId = server.id
 			local playing = tonumber(server.playing) or 0
 			local maxPlayers = tonumber(server.maxPlayers) or math.huge
-			if type(jobId) == "string" and jobId ~= "" and playing < maxPlayers then
+			local ping = tonumber(server.ping)                          -- [PATCH]
+			local pingOk = (ping == nil) or (ping < MAX_SERVER_PING_MS) -- [PATCH]
+			if type(jobId) == "string" and jobId ~= ""
+				and playing < maxPlayers
+				and pingOk                                              -- [PATCH]
+			then
 				if jobId ~= currentJobId then
 					search.FoundOtherServer = true
 					if
@@ -5208,6 +5277,8 @@ local function getNextUnvisitedPublicServer(search, placeId, currentJobId)
 						table.insert(search.Queue, {
 							JobId = jobId,
 							PlaceId = placeId,
+							Playing = playing,   -- [PATCH]
+							Ping = ping,         -- [PATCH]
 						})
 					end
 				end
@@ -5306,70 +5377,121 @@ local function TeleportNewPlaza(regionFilter)
                 )
             else
                 emptyResponseCount = 0
-                local printed = {}
-                local jobsId = {}
-                local browserSnapshotValid = true
-                local hasOtherVisibleServer = false
-                local history = loadServerHistory()
-                rememberVisitedServer(history, game.JobId)
-                local visited = { [game.JobId] = true }
-                for _, jobId in ipairs(history) do
-                    visited[jobId] = true
-                end
+                				local printed = {}
+				local preferredCandidates = {}
+				local fallbackCandidates  = {}
+				local lowpopCandidates    = {}
+				local browserSnapshotValid = true
+				local hasOtherVisibleServer = false
+				local history = loadServerHistory()
+				rememberVisitedServer(history, game.JobId)
+				local visited = { [game.JobId] = true }
+				for _, jobId in ipairs(history) do
+					visited[jobId] = true
+				end
 
-                for _, buffer in pairs(serverBuffers) do
-                    if buffer then
-                        local decodeOk, serverData = pcall(function()
-                            return ServerBrowserData.readReplicationBuffer(buffer)
-                        end)
-                        if not decodeOk or type(serverData) ~= "table" then
-                            browserSnapshotValid = false
-                        elseif
-                            (
-                                serverData.placeId == UniverseIds.TradingPlaza.PlaceId
-                                or serverData.placeId == UniverseIds.ProTradingPlaza.PlaceId
-                            )
-                            and type(serverData.jobId) == "string"
-                            and serverData.jobId ~= ""
-                            and not printed[serverData.jobId]
-                        then
-                            printed[serverData.jobId] = true
-                            local candidate = {
-                                jobId = serverData.jobId,
-                                placeId = serverData.placeId,
-                            }
-                            if serverData.jobId ~= game.JobId then
-                                hasOtherVisibleServer = true
-                            end
-                            if serverData.jobId ~= game.JobId and not visited[serverData.jobId] then
-                                table.insert(jobsId, candidate)
-                            end
-                        end
-                    end
-                end
+				for _, buffer in pairs(serverBuffers) do
+					if buffer then
+						local decodeOk, serverData = pcall(function()
+							return ServerBrowserData.readReplicationBuffer(buffer)
+						end)
+						if not decodeOk or type(serverData) ~= "table" then
+							browserSnapshotValid = false
+						elseif
+							(
+								serverData.placeId == UniverseIds.TradingPlaza.PlaceId
+								or serverData.placeId == UniverseIds.ProTradingPlaza.PlaceId
+							)
+							and type(serverData.jobId) == "string"
+							and serverData.jobId ~= ""
+							and not printed[serverData.jobId]
+						then
+							printed[serverData.jobId] = true
+							if serverData.jobId ~= game.JobId then
+								hasOtherVisibleServer = true
+							end
 
-                local triedCandidate = false
-                while #jobsId > 0 do
-                    autoRejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
-                    if autoRejoinState and autoRejoinState.Rejoining then
-                        return false
-                    end
+							if serverData.jobId ~= game.JobId and not visited[serverData.jobId] then
+								-- [PATCH] Ambil info player count & ping kalau ada
+								local playing = tonumber(
+									serverData.playing or serverData.Playing
+									or serverData.playerCount or serverData.PlayerCount
+									or serverData.players or serverData.Players
+									or serverData.currentPlayers or serverData.CurrentPlayers
+								)
+								local ping = tonumber(
+									serverData.ping or serverData.Ping
+									or serverData.pingMs or serverData.PingMs
+									or serverData.latency
+								)
+								local pingOk = (ping == nil) or (ping < MAX_SERVER_PING_MS)
 
-                    local index = math.random(1, #jobsId)
-                    local candidate = table.remove(jobsId, index)
-                    triedCandidate = true
-                    rememberVisitedServer(history, candidate.jobId)
-                    print("[SERVER HOP] Mencoba JobId baru:", candidate.jobId)
-                    task.wait(TELEPORT_DELAY_SECONDS)
-                    setNormalHopPending(candidate)
-                    local teleportCallOk, result = pcall(function()
-                        return ServerBrowserTeleport:InvokeServer(candidate.jobId, candidate.placeId)
-                    end)
-                    if teleportCallOk and result == true then
-                        return true
-                    end
-                    clearNormalHopPending()
-                end
+								if pingOk then
+									local candidate = {
+										jobId = serverData.jobId,
+										placeId = serverData.placeId,
+										playing = playing,
+										ping = ping,
+									}
+									if playing == nil or playing >= PREFERRED_MIN_PLAYERS then
+										table.insert(preferredCandidates, candidate)
+									elseif playing >= FALLBACK_MIN_PLAYERS then
+										table.insert(fallbackCandidates, candidate)
+									else
+										table.insert(lowpopCandidates, candidate)
+									end
+								end
+							end
+						end
+					end
+				end
+
+				local triedCandidate = false
+				local lowpopRollDone = false
+
+				while true do
+					autoRejoinState = globalEnvironment.__UNDERAP_AUTO_REJOIN_STATE
+					if autoRejoinState and autoRejoinState.Rejoining then
+						return false
+					end
+
+					local candidate
+					local tier
+					if #preferredCandidates > 0 then
+						candidate = table.remove(preferredCandidates, math.random(1, #preferredCandidates))
+						tier = "7+"
+					elseif #fallbackCandidates > 0 then
+						candidate = table.remove(fallbackCandidates, math.random(1, #fallbackCandidates))
+						tier = "5-6"
+					elseif #lowpopCandidates > 0 and not lowpopRollDone then
+						lowpopRollDone = true
+						if math.random() < LOWPOP_ACCEPT_CHANCE then
+							candidate = table.remove(lowpopCandidates, math.random(1, #lowpopCandidates))
+							tier = "<5 (jarang)"
+						end
+					end
+
+					if not candidate then break end
+
+					triedCandidate = true
+					rememberVisitedServer(history, candidate.jobId)
+					print(string.format(
+						"[SERVER HOP] Mencoba JobId baru (tier %s | players: %s | ping: %s): %s",
+						tier,
+						tostring(candidate.playing or "?"),
+						tostring(candidate.ping or "?"),
+						candidate.jobId
+					))
+					task.wait(TELEPORT_DELAY_SECONDS)
+					setNormalHopPending(candidate)
+					local teleportCallOk, result = pcall(function()
+						return ServerBrowserTeleport:InvokeServer(candidate.jobId, candidate.placeId)
+					end)
+					if teleportCallOk and result == true then
+						return true
+					end
+					clearNormalHopPending()
+				end
 
                 if #jobsId == 0 and browserSnapshotValid then
                     if triedCandidate then
